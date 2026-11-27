@@ -2,6 +2,8 @@
 
 SettleNG is an invoice payment website for Nigerian contractors and the agencies that pay them. A contractor submits a fixed cNGN invoice. The agency signs a maximum USD₮ spend. A payer-side worker obtains an exact-output Textile quote, settles it on Celo, and verifies the contractor’s transfer before the website publishes a receipt link.
 
+[Live website](https://settle-ng-eta.vercel.app/)
+
 ## Run the website
 
 Use Node.js 22 or newer and a Postgres database dedicated to this workspace. Use a direct or session-mode connection for the worker’s payer lock.
