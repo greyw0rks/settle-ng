@@ -1,0 +1,9 @@
+{
+  "type": "https://eips.ethereum.org/EIPS/eip-8004#registration-v1",
+  "name": "SettleNG",
+  "description": "SettleNG uses Textile FX to settle fixed cNGN invoices from an agency's USD₮ on Celo under a signed budget. It verifies the contractor transfer and records the receipt.",
+  "services": [],
+  "x402Support": false,
+  "active": true,
+  "supportedTrust": ["reputation"]
+}
