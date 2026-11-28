@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
+import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
 import {
   encodeAbiParameters, encodeEventTopics, encodeFunctionData, erc20Abi, keccak256, parseAbiParameters,
   TransactionNotFoundError, TransactionReceiptNotFoundError,
@@ -11,9 +12,12 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { celo } from 'viem/chains';
 import { approvalData } from '../lib/approval';
 import { hasTag, reactor, tokens } from '../lib/chain';
-import { latestPayment, pendingTransaction, type Database } from '../lib/db';
+import { latestPayment, pendingTransaction, pendingWalletIntent, pool, type Database, type WalletIntent } from '../lib/db';
 import { processPayment, type Worker } from '../lib/settlement';
+import { planWalletCall, quoteForWallet, reconcileWalletCall, rejectWalletCall } from '../lib/wallet-settlement';
 import { storedQuote, textileOrderAbi, validateQuote } from '../lib/textile';
+import { textileProofData } from '../lib/textile-proof';
+import { approveInvoice, readInvoice, reviseInvoice } from '../lib/workspace-data';
 
 const payer = privateKeyToAccount(generatePrivateKey());
 const approver = privateKeyToAccount(generatePrivateKey());
@@ -56,7 +60,7 @@ function transfer(token: Address, from: Address, to: Address, value: bigint) {
   };
 }
 
-async function context(cap = '40000000') {
+async function context(cap = '40000000', execution = 'worker') {
   process.env.WORKSPACE_ID = workspaceId;
   process.env.PAYER_ADDRESS = payer.address;
   process.env.APPROVER_ADDRESS = approver.address;
@@ -64,11 +68,12 @@ async function context(cap = '40000000') {
   await sql.exec(await readFile(new URL('../db/schema.sql', import.meta.url), 'utf8'));
   const db = sql as unknown as Database;
   const expiry = Math.floor(Date.now() / 1000) + 3600;
-  const signature = await approver.signTypedData(approvalData(workspaceId, { id: '1', recipient, amount }, payer.address, cap, expiry));
+  const version = execution === 'wallet' ? 1 : null;
+  const signature = await approver.signTypedData(approvalData(workspaceId, { id: '1', recipient, amount, version }, payer.address, cap, expiry));
   await sql.query('INSERT INTO invoices (reference, description, recipient, amount) VALUES ($1,$2,$3,$4)', ['INV-001', 'Retainer', recipient, amount]);
-  await sql.query('INSERT INTO approvals (invoice_id,payer,recipient,amount,cap,expires_at,signature) VALUES (1,$1,$2,$3,$4,$5,$6)',
-    [payer.address.toLowerCase(), recipient, amount, cap, new Date(expiry * 1000), signature]);
-  await sql.exec('INSERT INTO payment_attempts (approval_id) VALUES (1)');
+  await sql.query('INSERT INTO approvals (invoice_id,payer,recipient,amount,cap,expires_at,signature,invoice_version) VALUES (1,$1,$2,$3,$4,$5,$6,$7)',
+    [payer.address.toLowerCase(), recipient, amount, cap, new Date(expiry * 1000), signature, version]);
+  await sql.query('INSERT INTO payment_attempts (approval_id, execution) VALUES (1, $1)', [execution]);
   const chainState = {
     known: new Map<Hex, { to: Address; input: Hex; nonce: number; value: bigint }>(),
     receipts: new Map<Hex, TransactionReceipt>(),
@@ -116,7 +121,7 @@ async function context(cap = '40000000') {
     }
     const body = JSON.parse(String(init?.body));
     assert.equal(body.buyAmount, amount);
-    assert.equal(body.taker, payer.address);
+    assert.equal(body.taker.toLowerCase(), payer.address.toLowerCase());
     assert.ok(body.takerProof.signature);
     return Response.json({ data: quote });
   };
@@ -201,4 +206,113 @@ test('validates the calldata against the signed corridor and exact amount', () =
   assert.ok(hasTag(validateQuote(quote, invoice, payer.address, code).data, code));
   assert.throws(() => validateQuote(quote, { ...invoice, amount: '50000000000' }, payer.address, code), /invoice amount/);
   assert.throws(() => validateQuote({ ...quote, quote: { ...quote.quote, spender: maker } }, invoice, payer.address, code), /settlement contract/);
+});
+
+test('requires approval again after revision and recovers browser-wallet swap and payout without their hashes', async () => {
+  const { sql, worker, chainState } = await context('40000000', 'wallet');
+  const socket = new PGLiteSocketServer({ db: sql, port: 0 });
+  await socket.start();
+  process.env.DATABASE_URL = `postgresql://postgres:postgres@${socket.getServerConn()}/postgres`;
+  process.env.CELO_ATTRIBUTION_CODE = code;
+  process.env.SETTLEMENT_MODE = 'wallet';
+  const db = pool();
+  let head = 120n;
+  const mined = new Map<bigint, {
+    hash: Hex; from: Address; to: Address; nonce: number; input: Hex; value: bigint; blockNumber: bigint;
+  }>();
+  const client = {
+    ...worker.client,
+    getChainId: async () => celo.id,
+    getBlockNumber: async () => head,
+    estimateGas: async () => 100_000n,
+    estimateFeesPerGas: async () => ({ maxFeePerGas: 1_000_000_000n }),
+    getBalance: async () => 1_000_000_000_000_000_000n,
+    getBlock: async ({ blockNumber }: { blockNumber: bigint }) => ({ transactions: [mined.get(blockNumber)] }),
+    getTransactionCount: async ({ blockNumber }: { blockNumber?: bigint }) =>
+      [...mined.keys()].filter((block) => blockNumber === undefined || block <= blockNumber).length,
+  } as unknown as Worker['client'];
+  function confirm(intent: WalletIntent, logs: ReturnType<typeof transfer>[]) {
+    const hash = keccak256(`0x0${intent.nonce}`);
+    const blockNumber = ++head;
+    mined.set(blockNumber, {
+      hash, from: payer.address, to: intent.target, nonce: Number(intent.nonce), input: intent.data, value: 0n, blockNumber,
+    });
+    chainState.receipts.set(hash, { from: payer.address, status: 'success', blockNumber, logs } as TransactionReceipt);
+    return hash;
+  }
+  try {
+    const original = await readInvoice('1');
+    const expiresAt = Math.floor(Date.now() / 1000) + 3_500;
+    const cap = '40000000';
+    const obsolete = await approver.signTypedData(approvalData(workspaceId, original.invoice, payer.address, cap, expiresAt));
+    await reviseInvoice('1', { recipient: maker, amount, version: 1 });
+    await reviseInvoice('1', { recipient, amount, version: 2 });
+    const changed = await readInvoice('1');
+    assert.equal(changed.invoice.version, 3);
+    assert.equal(changed.payment, null);
+    await assert.rejects(approveInvoice('1', { cap, expiresAt, signature: obsolete }), /configured agency wallet/);
+    const nonce = `0x${'ab'.repeat(32)}` as Hex;
+    const issuedAt = Date.now();
+    const proof = await payer.signTypedData(textileProofData(payer.address, nonce, issuedAt));
+    const lowCap = '33000000';
+    const lowSignature = await approver.signTypedData(approvalData(workspaceId, changed.invoice, payer.address, lowCap, expiresAt));
+    await approveInvoice('1', { cap: lowCap, expiresAt, signature: lowSignature });
+    await assert.rejects(quoteForWallet('1', { nonce, issuedAt, signature: proof }, worker.fetcher), /exceeds/);
+    assert.equal((await readInvoice('1')).payment?.status, 'paused');
+
+    const signature = await approver.signTypedData(approvalData(workspaceId, changed.invoice, payer.address, cap, expiresAt));
+    await approveInvoice('1', { cap, expiresAt, signature });
+    await quoteForWallet('1', { nonce, issuedAt, signature: proof }, worker.fetcher);
+    const current = (await readInvoice('1')).payment!;
+    assert.equal(current.quoteCost, cost);
+    assert.equal(current.execution, 'wallet');
+    await db.query("UPDATE payment_attempts SET quote = jsonb_set(quote, '{quote,expiresAt}', to_jsonb($2::text)) WHERE id = $1",
+      [current.id, new Date(Date.now() - 1_000).toISOString()]);
+    await assert.rejects(planWalletCall('1', undefined, client), /expired/);
+    assert.equal((await readInvoice('1')).payment?.status, 'paused');
+    assert.equal(await pendingWalletIntent(db, current.id), undefined);
+    await db.query("UPDATE payment_attempts SET status = 'queued' WHERE id = $1", [current.id]);
+    await quoteForWallet('1', { nonce, issuedAt, signature: proof }, worker.fetcher);
+
+    const allowance = (await planWalletCall('1', undefined, client)).plan!;
+    assert.equal(allowance.step, 'approve');
+    assert.equal(allowance.fee, '0.0001');
+    const attempt = await planWalletCall('1', allowance, client);
+    const staged = await pendingWalletIntent(db, current.id);
+    assert.equal(staged.id, attempt.reservation);
+    assert.ok(hasTag(staged.data, code));
+    await rejectWalletCall('1', attempt.reservation!, client);
+    assert.equal(await pendingWalletIntent(db, current.id), undefined);
+
+    chainState.allowance = BigInt(cost);
+    const swap = (await planWalletCall('1', undefined, client)).plan!;
+    await planWalletCall('1', swap, client);
+    const swapHash = confirm(await pendingWalletIntent(db, current.id),
+      [transfer(tokens.cngn, maker, payer.address, BigInt(amount)), transfer(tokens.usdt, payer.address, maker, BigInt(cost))]);
+    await reconcileWalletCall('1', undefined, client, worker.fetcher);
+    assert.equal((await readInvoice('1')).payment?.swapHash, null);
+    head++;
+    await reconcileWalletCall('1', undefined, client, worker.fetcher);
+    assert.equal((await readInvoice('1')).payment?.swapHash, swapHash);
+
+    const payout = (await planWalletCall('1', undefined, client)).plan!;
+    assert.equal(payout.step, 'payout');
+    const requests = await Promise.allSettled([planWalletCall('1', payout, client), planWalletCall('1', payout, client)]);
+    assert.equal(requests.filter(({ status }) => status === 'fulfilled').length, 1);
+    await assert.rejects(planWalletCall('1', payout, client), /current payment/);
+    const payoutHash = confirm(await pendingWalletIntent(db, current.id), [transfer(tokens.cngn, payer.address, recipient, BigInt(amount))]);
+    head++;
+    await reconcileWalletCall('1', undefined, client, worker.fetcher);
+    const paid = (await readInvoice('1')).payment!;
+    assert.equal(paid.status, 'paid');
+    assert.equal(paid.payoutHash, payoutHash);
+    assert.equal(paid.spent, cost);
+    assert.match(paid.receiptToken ?? '', /^[0-9a-f]{48}$/);
+    assert.equal(chainState.reports, 1);
+    await assert.rejects(planWalletCall('1', payout, client), /refresh the invoice/i);
+  } finally {
+    await db.end();
+    await socket.stop();
+    await sql.close();
+  }
 });

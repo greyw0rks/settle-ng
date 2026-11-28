@@ -5,7 +5,7 @@ import { privateKeyToAccount } from 'viem/accounts';
 import { celo } from 'viem/chains';
 import { celoClient, getAttributionCode } from '../lib/chain';
 import { workspaceConfig } from '../lib/config';
-import { pool } from '../lib/db';
+import { payerLock, pool } from '../lib/db';
 import { processPayment } from '../lib/settlement';
 
 async function main() {
@@ -20,7 +20,7 @@ async function main() {
   const client = celoClient();
   if (await client.getChainId() !== celo.id) throw new Error('The RPC must be Celo mainnet (42220).');
   const db = await pool().connect();
-  const lock = `SettleNG/payer/${payer}`;
+  const lock = payerLock(payer);
   let running = true;
   process.once('SIGINT', () => { running = false; });
   process.once('SIGTERM', () => { running = false; });

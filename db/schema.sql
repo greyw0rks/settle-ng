@@ -60,3 +60,25 @@ CREATE TABLE IF NOT EXISTS payment_transactions (
 CREATE UNIQUE INDEX IF NOT EXISTS payment_transaction_in_flight
   ON payment_transactions (attempt_id) WHERE result IS NULL;
 CREATE INDEX IF NOT EXISTS approval_invoice_lookup ON approvals (invoice_id, id DESC);
+
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS version integer NOT NULL DEFAULT 1 CHECK (version > 0);
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS tracking_token text UNIQUE CHECK (tracking_token ~ '^[0-9a-f]{48}$');
+ALTER TABLE approvals ADD COLUMN IF NOT EXISTS invoice_version integer CHECK (invoice_version > 0);
+ALTER TABLE payment_attempts ADD COLUMN IF NOT EXISTS execution text NOT NULL DEFAULT 'worker' CHECK (execution IN ('worker', 'wallet'));
+
+CREATE TABLE IF NOT EXISTS wallet_intents (
+  id uuid PRIMARY KEY,
+  attempt_id bigint NOT NULL REFERENCES payment_attempts(id),
+  payer text NOT NULL CHECK (payer ~ '^0x[0-9a-f]{40}$'),
+  step text NOT NULL CHECK (step IN ('reset', 'approve', 'swap', 'payout')),
+  nonce bigint NOT NULL CHECK (nonce >= 0),
+  start_block bigint NOT NULL CHECK (start_block >= 0),
+  target text NOT NULL CHECK (target ~ '^0x[0-9a-f]{40}$'),
+  data text NOT NULL,
+  hash text CHECK (hash ~ '^0x[0-9a-f]{64}$'),
+  result text CHECK (result IN ('confirmed', 'reverted', 'rejected', 'review')),
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS wallet_payer_in_flight ON wallet_intents (payer) WHERE result IS NULL;
+CREATE INDEX IF NOT EXISTS wallet_attempt_lookup ON wallet_intents (attempt_id) WHERE result IS NULL;

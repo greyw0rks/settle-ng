@@ -1,5 +1,10 @@
 import type { Hex } from 'viem';
 import { address } from './approval';
+import type { Execution } from './db';
+
+export function settlementMode(): Execution {
+  return process.env.SETTLEMENT_MODE === 'worker' ? 'worker' : 'wallet';
+}
 
 export function payerAddress() {
   return address.parse(process.env.PAYER_ADDRESS);

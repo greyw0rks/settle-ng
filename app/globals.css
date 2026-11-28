@@ -492,6 +492,7 @@ form .form-error { margin-bottom: 0; }
   .invoice-strip > strong:first-of-type { min-height: 22px; max-width: 115px; border-right: 0; padding-inline: 8px 0; }
   .invoice-placeholder { grid-column: 2 / -1; }
   .invoice-name { grid-area: 2 / 2; grid-column-end: 4; padding-left: 8px; }
+  .invoice-strip .quiet-action { grid-column: 2 / -1; justify-self: end; }
   .flow { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; }
   .step { min-height: 167px; padding: 14px 18px; border-radius: 23px; }
   .step-top { min-height: 43px; }

@@ -22,18 +22,21 @@ export const approvalTypes = {
 
 export function approvalData(
   workspaceId: Hex,
-  invoice: { id: string; recipient: Address; amount: string },
+  invoice: { id: string; recipient: Address; amount: string; version?: number | null },
   payer: Address,
   cap: string,
   expiresAt: number,
 ) {
   return {
-    domain: { name: 'SettleNG', version: '1', chainId: celo.id, salt: workspaceId },
-    types: approvalTypes,
+    domain: { name: 'SettleNG', version: invoice.version ? '2' : '1', chainId: celo.id, salt: workspaceId },
+    types: invoice.version ? {
+      InvoiceApproval: [...approvalTypes.InvoiceApproval, { name: 'invoiceVersion', type: 'uint256' }] as const,
+    } : approvalTypes,
     primaryType: 'InvoiceApproval',
     message: {
       invoiceId: BigInt(invoice.id), recipient: invoice.recipient, amountCNgnAtomic: BigInt(invoice.amount),
       payer, maxUsdtAtomic: BigInt(cap), expiresAtUnix: BigInt(expiresAt),
+      ...(invoice.version && { invoiceVersion: BigInt(invoice.version) }),
     },
   } as const;
 }

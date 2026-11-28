@@ -5,7 +5,7 @@ import { invoiceFields, InvoiceFields } from '../../invoice-fields';
 import { LoadingIndicator } from '../../loading-indicator';
 
 export function InvoiceSubmission({ token }: { token: string }) {
-  const [submitted, setSubmitted] = useState(false);
+  const [trackingPath, setTrackingPath] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -20,8 +20,9 @@ export function InvoiceSubmission({ token }: { token: string }) {
         headers: { 'content-type': 'application/json', 'x-settleng-intake': token },
         body: JSON.stringify(invoiceFields(event.currentTarget)),
       });
-      if (!response.ok) throw new Error((await response.json()).error ?? 'SettleNG could not save your invoice.');
-      setSubmitted(true);
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error ?? 'SettleNG could not save your invoice.');
+      setTrackingPath(result.trackingPath);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'SettleNG could not save your invoice.');
     } finally {
@@ -29,7 +30,10 @@ export function InvoiceSubmission({ token }: { token: string }) {
     }
   }
 
-  if (submitted) return <p className="workspace-message" role="status">Invoice received. The agency will review it for payment.</p>;
+  if (trackingPath) return <div className="settings-details">
+    <p className="workspace-message" role="status">Invoice received. Save the private link to check its payment status and view your receipt.</p>
+    <a className="button primary" href={trackingPath}>Track invoice</a>
+  </div>;
 
   return <div className="settings-details">
     <form onSubmit={submit} aria-busy={busy}>

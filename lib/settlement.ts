@@ -10,7 +10,7 @@ import { approvalData } from './approval';
 import { celoClient, hasTag, reactor, tagged, tokens } from './chain';
 import { workspaceConfig } from './config';
 import { paymentSelect, pendingTransaction, type Database, type PaymentRow, type Step, type TransactionRow } from './db';
-import { QuoteUnavailable, reportSwap, requestQuote, storedQuote, validateQuote } from './textile';
+import { QuoteUnavailable, reportSwap, requestQuote, storedQuote, validateQuote, type FirmQuote } from './textile';
 
 export type Chain = ReturnType<typeof celoClient>;
 export type Worker = {
@@ -18,11 +18,11 @@ export type Worker = {
   fetcher?: typeof fetch;
 };
 
-class NeedsReview extends Error {}
-const confirmations = 2n;
-const quoteBuffer = 8_000;
+export class NeedsReview extends Error {}
+export const confirmations = 2n;
+export const quoteBuffer = 8_000;
 
-async function setState(db: Database, id: string, status: PaymentRow['status'], issue: string | null = null) {
+export async function setState(db: Database, id: string, status: PaymentRow['status'], issue: string | null = null) {
   await db.query('UPDATE payment_attempts SET status = $2, issue = $3 WHERE id = $1', [id, status, issue]);
 }
 
@@ -49,35 +49,39 @@ function verifyPayout(receipt: TransactionReceipt, payment: PaymentRow) {
   }
 }
 
-async function finishTransaction(db: Database, job: PaymentRow, tx: TransactionRow, outcome: 'confirmed' | 'reverted' | 'expired', receipt?: TransactionReceipt) {
+export async function recordOutcome(db: Database, job: PaymentRow, step: Step, hash: Hex, outcome: 'confirmed' | 'reverted' | 'expired', receipt?: TransactionReceipt) {
   let spent: string | null = null;
   let issue: string | null = null;
   if (outcome === 'confirmed' && receipt) {
     try {
-      if (tx.step === 'swap') spent = swapSpend(receipt, job);
-      if (tx.step === 'payout') verifyPayout(receipt, job);
+      if (step === 'swap') spent = swapSpend(receipt, job);
+      if (step === 'payout') verifyPayout(receipt, job);
     } catch (error) {
       if (!(error instanceof NeedsReview)) throw error;
       issue = error.message;
     }
   }
 
+  if (issue) {
+    await setState(db, job.id, 'review', issue);
+  } else if (outcome === 'reverted') {
+    await setState(db, job.id, 'paused', `The Celo ${step} transaction reverted. Review it before retrying.`);
+  } else if (outcome === 'expired') {
+    await db.query("UPDATE payment_attempts SET status = 'queued', quote = NULL, quote_id = NULL, quote_expires_at = NULL WHERE id = $1", [job.id]);
+  } else if (step === 'swap') {
+    await db.query("UPDATE payment_attempts SET status = 'swapped', swap_hash = $2, spent = $3, issue = NULL WHERE id = $1",
+      [job.id, hash, spent]);
+  } else if (step === 'payout') {
+    await db.query("UPDATE payment_attempts SET status = 'paid', payout_hash = $2, paid_at = clock_timestamp(), receipt_token = $3, issue = NULL WHERE id = $1",
+      [job.id, hash, randomBytes(24).toString('hex')]);
+  }
+}
+
+async function finishTransaction(db: Database, job: PaymentRow, tx: TransactionRow, outcome: 'confirmed' | 'reverted' | 'expired', receipt?: TransactionReceipt) {
   await db.query('BEGIN');
   try {
     await db.query('UPDATE payment_transactions SET result = $2, raw = NULL WHERE hash = $1', [tx.hash, outcome]);
-    if (issue) {
-      await setState(db, job.id, 'review', issue);
-    } else if (outcome === 'reverted') {
-      await setState(db, job.id, 'paused', `The Celo ${tx.step} transaction reverted. Review it before retrying.`);
-    } else if (outcome === 'expired') {
-      await db.query("UPDATE payment_attempts SET status = 'queued', quote = NULL, quote_id = NULL, quote_expires_at = NULL WHERE id = $1", [job.id]);
-    } else if (tx.step === 'swap') {
-      await db.query("UPDATE payment_attempts SET status = 'swapped', swap_hash = $2, spent = $3, issue = NULL WHERE id = $1",
-        [job.id, tx.hash, spent]);
-    } else if (tx.step === 'payout') {
-      await db.query("UPDATE payment_attempts SET status = 'paid', payout_hash = $2, paid_at = clock_timestamp(), receipt_token = $3, issue = NULL WHERE id = $1",
-        [job.id, tx.hash, randomBytes(24).toString('hex')]);
-    }
+    await recordOutcome(db, job, tx.step, tx.hash, outcome, receipt);
     await db.query('COMMIT');
   } catch (error) {
     await db.query('ROLLBACK');
@@ -98,16 +102,16 @@ async function broadcast(db: Database, job: PaymentRow, tx: TransactionRow, work
     return;
   }
   if (hash !== tx.hash) throw new NeedsReview('The RPC returned an unexpected transaction hash.');
-  if (tx.step === 'swap') await tryReport(db, job, tx.hash, worker);
+  if (tx.step === 'swap') await tryReport(db, job, tx.hash, worker.fetcher);
 }
 
-async function tryReport(db: Database, job: PaymentRow, hash: Hex, worker: Worker) {
+export async function tryReport(db: Database, job: PaymentRow, hash: Hex, fetcher?: typeof fetch) {
   try {
-    await reportSwap(storedQuote.parse(job.quote), hash, worker.fetcher);
+    await reportSwap(storedQuote.parse(job.quote), hash, fetcher);
   } catch {
     return;
   }
-  await db.query('UPDATE payment_attempts SET report_pending = false WHERE id = $1', [job.id]);
+  await db.query('UPDATE payment_attempts SET report_pending = false WHERE id = $1 AND quote_id = $2', [job.id, job.quote_id]);
 }
 
 async function reconcile(db: Database, job: PaymentRow, tx: TransactionRow, worker: Worker) {
@@ -125,7 +129,7 @@ async function reconcile(db: Database, job: PaymentRow, tx: TransactionRow, work
       throw new NeedsReview('The confirmed Celo transaction does not match the recorded transaction.');
     }
     await finishTransaction(db, job, tx, receipt.status === 'success' ? 'confirmed' : 'reverted', receipt);
-    if (tx.step === 'swap' && job.report_pending) await tryReport(db, job, tx.hash, worker);
+    if (tx.step === 'swap' && job.report_pending) await tryReport(db, job, tx.hash, worker.fetcher);
     return;
   }
 
@@ -134,7 +138,7 @@ async function reconcile(db: Database, job: PaymentRow, tx: TransactionRow, work
     return undefined;
   });
   if (known) {
-    if (tx.step === 'swap' && job.report_pending) await tryReport(db, job, tx.hash, worker);
+    if (tx.step === 'swap' && job.report_pending) await tryReport(db, job, tx.hash, worker.fetcher);
     return;
   }
   if (await client.getTransactionCount({ address: job.payer, blockTag: 'latest' }) > Number(tx.nonce)) {
@@ -182,61 +186,82 @@ async function stage(db: Database, job: PaymentRow, worker: Worker, step: Step, 
   }, worker);
 }
 
-async function verifyApproval(job: PaymentRow, account: PrivateKeyAccount) {
+export async function verifyApproval(job: PaymentRow, payer: Address) {
   const { workspaceId, approver } = workspaceConfig();
   const valid = await verifyTypedData({
-    ...approvalData(workspaceId, { id: job.invoice_id, amount: job.amount, recipient: job.recipient }, job.payer, job.cap, Math.floor(job.expires_at.getTime() / 1000)),
+    ...approvalData(workspaceId, { id: job.invoice_id, amount: job.amount, recipient: job.recipient, version: job.invoice_version },
+      job.payer, job.cap, Math.floor(job.expires_at.getTime() / 1000)),
     address: approver, signature: job.signature,
   });
-  if (!valid || !isAddressEqual(job.payer, account.address) || isAddressEqual(job.recipient, account.address)) {
+  if (!valid || !isAddressEqual(job.payer, payer) || isAddressEqual(job.recipient, payer)) {
     throw new NeedsReview('The signed agency approval could not be verified.');
   }
 }
 
-async function advance(db: Database, job: PaymentRow, worker: Worker) {
-  await verifyApproval(job, worker.account);
-  const pending = await pendingTransaction(db, job.id);
-  if (pending) return reconcile(db, job, pending, worker);
+export async function saveQuote(db: Database, job: PaymentRow, quote: FirmQuote, code: string) {
+  const checked = validateQuote(quote, job, job.payer, code);
+  if (!Number.isSafeInteger(checked.latestDeadline) || checked.latestDeadline > job.expires_at.getTime()) {
+    throw new QuoteUnavailable('The signed Textile order outlasts your agency approval. Sign a new approval to continue.');
+  }
+  if (checked.expiresAt - Date.now() < quoteBuffer) throw new QuoteUnavailable('Textile returned a quote too close to expiry.');
+  await db.query(`UPDATE payment_attempts SET status = 'quoted', quote = $2, quote_id = $3, quote_expires_at = $4,
+    issue = NULL, report_pending = false WHERE id = $1`, [job.id, quote, quote.rfqId, quote.quote.expiresAt]);
+}
 
+export async function nextCall(job: PaymentRow, client: Chain, code: string) {
   if (job.swap_hash) {
-    if (job.report_pending) await tryReport(db, job, job.swap_hash, worker);
     const data = encodeFunctionData({ abi: erc20Abi, functionName: 'transfer', args: [job.recipient, BigInt(job.amount)] });
-    return stage(db, job, worker, 'payout', tokens.cngn, data);
+    return { step: 'payout', target: tokens.cngn, data: tagged(data, code), deadline: undefined } as const;
   }
-  if (job.expires_at.getTime() <= Date.now()) throw new QuoteUnavailable('The USD₮ approval expired before conversion.');
   const existing = storedQuote.safeParse(job.quote);
-  if (job.status === 'queued' || !existing.success || Date.parse(existing.data.quote.expiresAt) - Date.now() < quoteBuffer) {
-    const quote = await requestQuote(job.amount, worker.account, worker.fetcher);
-    validateQuote(quote, job, job.payer, worker.code);
-    if (Date.parse(quote.quote.expiresAt) - Date.now() < quoteBuffer) throw new QuoteUnavailable('Textile returned a quote too close to expiry.');
-    await db.query(`UPDATE payment_attempts SET status = 'quoted', quote = $2, quote_id = $3, quote_expires_at = $4,
-      issue = NULL, report_pending = false WHERE id = $1`, [job.id, quote, quote.rfqId, quote.quote.expiresAt]);
-    return;
-  }
-  const quote = validateQuote(existing.data, job, job.payer, worker.code);
+  if (!existing.success) throw new QuoteUnavailable('Request a firm Textile quote before conversion.');
+  const quote = validateQuote(existing.data, job, job.payer, code);
   if (!Number.isSafeInteger(quote.latestDeadline) || quote.latestDeadline > job.expires_at.getTime()) {
     throw new QuoteUnavailable('The signed Textile order outlasts your agency approval. Sign a new approval to continue.');
   }
   const deadline = Math.min(job.expires_at.getTime(), quote.expiresAt);
+  if (deadline - Date.now() < quoteBuffer) throw new QuoteUnavailable('The Textile quote expired. Request a fresh quote.');
   const [allowance, balance] = await Promise.all([
-    worker.client.readContract({ address: tokens.usdt, abi: erc20Abi, functionName: 'allowance', args: [job.payer, reactor] }),
-    worker.client.readContract({ address: tokens.usdt, abi: erc20Abi, functionName: 'balanceOf', args: [job.payer] }),
+    client.readContract({ address: tokens.usdt, abi: erc20Abi, functionName: 'allowance', args: [job.payer, reactor] }),
+    client.readContract({ address: tokens.usdt, abi: erc20Abi, functionName: 'balanceOf', args: [job.payer] }),
   ]);
   if (balance < quote.cost) throw new QuoteUnavailable('The payer wallet has insufficient USD₮ for this quote.');
-  if (allowance === quote.cost) return stage(db, job, worker, 'swap', reactor, quote.data, deadline);
-  const approval = encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [reactor, allowance === 0n ? quote.cost : 0n] });
-  return stage(db, job, worker, allowance === 0n ? 'approve' : 'reset', tokens.usdt, approval, deadline);
+  if (allowance === quote.cost) return { step: 'swap', target: reactor, data: quote.data, deadline } as const;
+  const data = encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [reactor, allowance === 0n ? quote.cost : 0n] });
+  return { step: allowance === 0n ? 'approve' : 'reset', target: tokens.usdt, data: tagged(data, code), deadline } as const;
+}
+
+async function advance(db: Database, job: PaymentRow, worker: Worker) {
+  await verifyApproval(job, worker.account.address);
+  const pending = await pendingTransaction(db, job.id);
+  if (pending) return reconcile(db, job, pending, worker);
+
+  if (job.swap_hash && job.report_pending) await tryReport(db, job, job.swap_hash, worker.fetcher);
+  if (!job.swap_hash) {
+    if (job.expires_at.getTime() <= Date.now()) throw new QuoteUnavailable('The USD₮ approval expired before conversion.');
+    if (job.status === 'queued' || !job.quote_expires_at || job.quote_expires_at.getTime() - Date.now() < quoteBuffer) {
+      return saveQuote(db, job, await requestQuote(job.amount, worker.account, worker.fetcher), worker.code);
+    }
+  }
+  const call = await nextCall(job, worker.client, worker.code);
+  return stage(db, job, worker, call.step, call.target, call.data, call.deadline);
 }
 
 export async function processPayment(db: Database, worker: Worker) {
+  const payer = worker.account.address.toLowerCase();
+  const wallet = await db.query('SELECT 1 FROM wallet_intents WHERE payer = $1 AND (result IS NULL OR result = $2) LIMIT 1', [payer, 'review']);
+  if (wallet.rowCount) return false;
+  const walletPayout = await db.query(`${paymentSelect}
+    WHERE a.payer = $1 AND p.execution = 'wallet' AND (p.status = 'review' OR (p.swap_hash IS NOT NULL AND p.status <> 'paid')) LIMIT 1`, [payer]);
+  if (walletPayout.rowCount) return false;
   const blocked = await db.query(`${paymentSelect} WHERE a.payer = $1 AND p.status = 'review'
     AND EXISTS (SELECT 1 FROM payment_transactions t WHERE t.attempt_id = p.id AND t.result IS NULL) LIMIT 1`,
-    [worker.account.address.toLowerCase()]);
+    [payer]);
   if (blocked.rowCount) return false;
   const { rows } = await db.query<PaymentRow>(`${paymentSelect}
-    WHERE a.payer = $1 AND p.status IN ('queued', 'quoted', 'swapped')
+    WHERE a.payer = $1 AND p.execution = 'worker' AND p.status IN ('queued', 'quoted', 'swapped')
     ORDER BY EXISTS (SELECT 1 FROM payment_transactions t WHERE t.attempt_id = p.id AND t.result IS NULL) DESC,
-      (p.status = 'swapped') DESC, p.requested_at LIMIT 1`, [worker.account.address.toLowerCase()]);
+      (p.status = 'swapped') DESC, p.requested_at LIMIT 1`, [payer]);
   const job = rows[0];
   if (!job) return false;
   try {

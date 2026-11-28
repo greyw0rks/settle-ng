@@ -8,6 +8,7 @@ import { celo } from 'viem/chains';
 import { z } from 'zod';
 import { address, atomic } from './approval';
 import { reactor, tagged, tokens } from './chain';
+import { textileProofData } from './textile-proof';
 
 const api = 'https://api.textilecredit.com/v2';
 const hex = z.string().regex(/^0x(?:[\da-f]{2})+$/i).transform((value) => value as Hex);
@@ -25,6 +26,11 @@ const quoted = z.object({
 });
 export const storedQuote = quoted;
 export type FirmQuote = z.infer<typeof quoted>;
+export const textileProof = z.object({
+  nonce: z.string().regex(/^0x[\da-f]{64}$/i).transform((value) => value as Hex),
+  issuedAt: z.number().int().positive(),
+  signature: z.string().regex(/^0x[\da-f]{130}$/i).transform((value) => value as Hex),
+});
 
 export class QuoteUnavailable extends Error {}
 
@@ -57,17 +63,13 @@ export async function previewQuote(amount: string, fetcher = fetch) {
 export async function requestQuote(amount: string, account: PrivateKeyAccount, fetcher = fetch) {
   const nonce = `0x${randomBytes(32).toString('hex')}` as const;
   const issuedAt = Date.now();
-  const signature = await account.signTypedData({
-    domain: { name: 'Textile Taker Control', version: '1', chainId: celo.id },
-    types: { TakerControl: [
-      { name: 'taker', type: 'address' }, { name: 'chainId', type: 'uint256' },
-      { name: 'nonce', type: 'bytes32' }, { name: 'issuedAt', type: 'uint256' },
-    ] },
-    primaryType: 'TakerControl',
-    message: { taker: account.address, chainId: BigInt(celo.id), nonce, issuedAt: BigInt(issuedAt) },
-  });
+  const signature = await account.signTypedData(textileProofData(account.address, nonce, issuedAt));
+  return requestQuoteForPayer(amount, account.address, { nonce, issuedAt, signature }, fetcher);
+}
+
+export async function requestQuoteForPayer(amount: string, taker: Address, takerProof: z.infer<typeof textileProof>, fetcher = fetch) {
   const { data } = z.object({ data: z.union([quoted, noQuote]) }).parse(await post('/rfq/request', {
-    ...corridor(amount), taker: account.address, takerProof: { nonce, issuedAt, signature },
+    ...corridor(amount), taker, takerProof,
   }, fetcher));
   if (data.status === 'no_quote') throw new QuoteUnavailable(explain(data.reason));
   return data;

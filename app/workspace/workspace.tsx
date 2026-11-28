@@ -6,29 +6,38 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import type { Address, Hex } from 'viem';
+import { toHex, type Address, type Hex } from 'viem';
 import { approvalData } from '../../lib/approval';
 import { formatAmount, parseAmount } from '../../lib/amount';
+import { textileProofData } from '../../lib/textile-proof';
+import { connectWallet, signWalletData, walletErrorCode } from '../browser-wallet';
 import { invoiceFields, InvoiceFields } from '../invoice-fields';
 import { LoadingIndicator, LoadingSummary } from '../loading-indicator';
 
 type Invoice = {
   id: string; reference: string; description: string; recipient: Address; amount: string;
-  due_date: string | null; created_at: string;
+  due_date: string | null; created_at: string; version: number;
+};
+type Execution = 'wallet' | 'worker';
+type WalletStep = 'reset' | 'approve' | 'swap' | 'payout';
+type WalletPlan = { step: WalletStep; quoteId: string | null; fee: string };
+type WalletRequest = {
+  reservation: string; sendBefore: number | null;
+  request: { from: Address; to: Address; data: Hex; value: Hex; nonce: Hex; chainId: Hex };
 };
 type Payment = {
   status: 'queued' | 'quoted' | 'swapped' | 'paused' | 'paid' | 'review';
+  execution: Execution; walletPending: boolean;
   cap: string; approvedAt: string; expiresAt: string; issue: string | null;
   pendingStep: string | null; pendingHash: Hex | null; swapHash: Hex | null; payoutHash: Hex | null;
   paidAt: string | null; spent: string | null; quoteCost: string | null; quoteExpiresAt: string | null;
   receiptToken: string | null;
 };
 type Detail = { invoice: Invoice; payment: Payment | null };
-type Listing = { invoices: Invoice[]; payer: Address; approver: Address; workspaceId: Hex; intakeUrl: string };
+type Listing = { invoices: Invoice[]; payer: Address; approver: Address; workspaceId: Hex; intakeUrl: string; execution: Execution };
 type View = 'Payments' | 'Invoices' | 'Agent settings';
-type Panel = 'access' | 'invoice' | 'intake' | 'preview' | 'quote' | 'budget' | 'receipt';
-type Operation = 'access' | 'invoices' | 'create' | 'price' | 'approval' | 'retry' | 'logout' | 'copy';
-type Provider = { request: (request: { method: string; params?: unknown[] }) => Promise<unknown> };
+type Panel = 'access' | 'invoice' | 'edit' | 'intake' | 'preview' | 'quote' | 'budget' | 'settle' | 'reconcile' | 'receipt';
+type Operation = 'access' | 'invoices' | 'create' | 'price' | 'firm' | 'approval' | 'plan' | 'sign' | 'reconcile' | 'retry' | 'logout' | 'copy';
 
 const nav = [
   { label: 'Payments', icon: CreditCard }, { label: 'Invoices', icon: FileText },
@@ -36,17 +45,25 @@ const nav = [
 ] as const;
 const titles = {
   access: 'Unlock SettleNG', invoice: 'New invoice', intake: 'Share invoice link', preview: 'Textile price',
-  quote: 'Textile quote', budget: 'Approve payment', receipt: 'Payment receipt',
+  quote: 'Textile quote', budget: 'Approve payment', receipt: 'Payment receipt', edit: 'Edit invoice',
+  settle: 'Review transaction', reconcile: 'Check Celo transaction',
 };
 const loadingMessages: Record<Operation, string> = {
   access: 'Unlocking workspace…',
   invoices: 'Refreshing invoices…',
   create: 'Saving invoice…',
   price: 'Checking Textile price…',
+  firm: 'Requesting an exact-output quote…',
   approval: 'Waiting for approval…',
+  plan: 'Simulating the next Celo transaction…',
+  sign: 'Waiting for your wallet…',
+  reconcile: 'Checking Celo confirmations…',
   retry: 'Retrying payment…',
   logout: 'Locking workspace…',
   copy: 'Copying link…',
+};
+const stepLabels: Record<WalletStep, string> = {
+  reset: 'Reset Textile allowance', approve: 'Approve Textile allowance', swap: 'Convert to cNGN', payout: 'Send contractor payout',
 };
 
 class RequestError extends Error {
@@ -63,9 +80,9 @@ async function api<T>(action: string, body?: object): Promise<T> {
   return data as T;
 }
 
-function dateTime(value: string) {
+function dateTime(value: string, seconds = false) {
   return new Intl.DateTimeFormat('en-NG', {
-    dateStyle: 'medium', timeStyle: 'short', timeZone: 'Africa/Lagos',
+    dateStyle: 'medium', timeStyle: seconds ? 'medium' : 'short', timeZone: 'Africa/Lagos',
   }).format(new Date(value)) + ' WAT';
 }
 
@@ -105,12 +122,15 @@ export function Workspace() {
   const [view, setView] = useState<View>('Payments');
   const [panel, setPanel] = useState<Panel>();
   const [preview, setPreview] = useState<string>();
+  const [walletPlan, setWalletPlan] = useState<WalletPlan>();
   const [error, setError] = useState('');
   const [offline, setOffline] = useState(false);
   const [initial, setInitial] = useState(true);
   const [operation, setOperation] = useState<Operation>();
   const [intakeCopied, setIntakeCopied] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
+  const operating = useRef(false);
+  const selection = useRef('');
   const busy = Boolean(operation);
   const loadingMessage = operation && loadingMessages[operation];
 
@@ -130,9 +150,18 @@ export function Workspace() {
   useEffect(() => {
     if (!selected || !unlocked) return;
     let active = true;
+    let checking = false;
     async function check() {
+      if (checking) return;
+      checking = true;
       try {
-        const current = await api<Detail>(`invoice?id=${encodeURIComponent(selected)}`);
+        let current = await api<Detail>(`invoice?id=${encodeURIComponent(selected)}`);
+        if (current.payment?.walletPending && !operating.current && document.visibilityState === 'visible') {
+          const updated = await api<Detail>('wallet-reconcile', { id: selected }).catch((cause: unknown) => {
+            if (cause instanceof RequestError && cause.status === 401) throw cause;
+          });
+          if (updated) current = updated;
+        }
         if (active) { setDetail(current); setOffline(false); }
       } catch (cause) {
         if (!active) return;
@@ -142,6 +171,8 @@ export function Workspace() {
           setError('Your workspace session expired. Unlock it to continue.');
           setPanel('access');
         } else setOffline(true);
+      } finally {
+        checking = false;
       }
     }
     void check();
@@ -149,21 +180,32 @@ export function Workspace() {
     return () => { active = false; window.clearInterval(interval); };
   }, [selected, unlocked]);
 
+  useEffect(() => { selection.current = selected; }, [selected]);
   useEffect(() => {
     const element = dialog.current;
     if (panel && element && !element.open) element.showModal();
     if (!panel && element?.open) element.close();
   }, [panel]);
 
-  const invoice = listing?.invoices.find((item) => item.id === selected);
-  const payment = detail?.invoice.id === selected ? detail.payment : null;
+  const detailReady = detail?.invoice.id === selected;
+  const invoice = detailReady ? detail.invoice : listing?.invoices.find((item) => item.id === selected);
+  const payment = detailReady ? detail.payment : null;
   const paid = payment?.status === 'paid';
   const amount = invoice ? `${formatAmount(invoice.amount)} cNGN` : '';
-  const firmCost = payment?.status === 'quoted' && payment.quoteExpiresAt && Date.parse(payment.quoteExpiresAt) > Date.now()
+  const firmCost = payment?.status === 'quoted' && payment.quoteExpiresAt && Date.parse(payment.quoteExpiresAt) > Date.now() + 8_000
     ? payment.quoteCost : null;
   const conversionCost = payment?.swapHash ? payment.spent : firmCost;
-  const detailReady = detail?.invoice.id === selected;
-  const editable = detailReady && (!payment || payment.status === 'paused' && !payment.swapHash && !payment.pendingHash);
+  const browserPayment = payment?.execution === 'wallet';
+  const approvalExpired = Boolean(payment && Date.parse(payment.expiresAt) <= Date.now() && !payment.swapHash && !payment.pendingStep);
+  const canRevise = detailReady && (!payment || !payment.swapHash && !payment.pendingStep && payment.status !== 'review');
+  const editable = canRevise && (!payment || payment.status === 'paused' || browserPayment && approvalExpired);
+  const canQuote = browserPayment && !payment.pendingStep && !approvalExpired &&
+    (payment.status === 'queued' || payment.status === 'quoted') && !payment.swapHash;
+
+  async function refreshInvoice(id: string) {
+    const current = await api<Detail>(`invoice?id=${id}`);
+    if (selection.current === id) setDetail(current);
+  }
 
   function open(next: Panel) {
     setError('');
@@ -179,7 +221,8 @@ export function Workspace() {
   }
 
   async function perform(next: Operation, action: () => Promise<void>) {
-    if (busy) return;
+    if (operating.current) return;
+    operating.current = true;
     setOperation(next);
     setError('');
     try {
@@ -192,6 +235,7 @@ export function Workspace() {
       }
       setError(cause instanceof Error ? cause.message : 'The request failed.');
     } finally {
+      operating.current = false;
       setOperation(undefined);
     }
   }
@@ -230,6 +274,19 @@ export function Workspace() {
     });
   }
 
+  function edit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!invoice) return;
+    const fields = new FormData(event.currentTarget);
+    const amount = parseAmount(String(fields.get('amount')));
+    if (!amount) { setError('Enter a positive cNGN amount with up to six decimal places.'); return; }
+    void perform('create', async () => {
+      await api('revise', { id: invoice.id, version: invoice.version, recipient: fields.get('recipient'), amount });
+      await Promise.all([load(), refreshInvoice(invoice.id)]);
+      setPanel(undefined);
+    });
+  }
+
   function getPrice() {
     if (!invoice || busy) return;
     setPreview(undefined);
@@ -248,29 +305,91 @@ export function Workspace() {
     if (!cap) { setError('Enter a positive USD₮ limit with up to six decimal places.'); return; }
     const hours = Number(form.get('hours'));
     void perform('approval', async () => {
-      const wallet = (window as Window & { ethereum?: Provider }).ethereum;
-      if (!wallet) throw new Error('Open this page in a browser with an Ethereum wallet extension.');
-      const addresses = await wallet.request({ method: 'eth_requestAccounts' }) as string[];
-      const signer = addresses[0];
-      if (signer?.toLowerCase() !== listing.approver) throw new Error('Select the agency approval wallet shown below.');
-      if (await wallet.request({ method: 'eth_chainId' }) !== '0xa4ec') {
-        try {
-          await wallet.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: '0xa4ec' }] });
-        } catch {
-          throw new Error('Switch your approval wallet to Celo mainnet and try again.');
-        }
-      }
+      const wallet = await connectWallet(listing.approver);
       const expiresAt = Math.floor(Date.now() / 1000) + hours * 3600;
       const data = approvalData(listing.workspaceId, invoice, listing.payer, cap, expiresAt);
-      const typed = JSON.stringify({
-        ...data, types: { ...data.types, EIP712Domain: [
-          { name: 'name', type: 'string' }, { name: 'version', type: 'string' },
-          { name: 'chainId', type: 'uint256' }, { name: 'salt', type: 'bytes32' },
-        ] },
-      }, (_key, value: unknown) => typeof value === 'bigint' ? value.toString() : value);
-      const signature = await wallet.request({ method: 'eth_signTypedData_v4', params: [signer, typed] });
+      const signature = await signWalletData(wallet, listing.approver, data);
       await api('approve', { id: invoice.id, cap, expiresAt, signature });
-      setDetail(await api<Detail>(`invoice?id=${invoice.id}`));
+      await refreshInvoice(invoice.id);
+      setPanel(undefined);
+    });
+  }
+
+  function getFirmQuote() {
+    if (!invoice || !listing || busy) return;
+    open('quote');
+    void perform('firm', async () => {
+      const wallet = await connectWallet(listing.payer);
+      const nonce = toHex(crypto.getRandomValues(new Uint8Array(32)));
+      const issuedAt = Date.now();
+      const signature = await signWalletData(wallet, listing.payer, textileProofData(listing.payer, nonce, issuedAt));
+      try {
+        await api('wallet-quote', { id: invoice.id, nonce, issuedAt, signature });
+      } finally {
+        await refreshInvoice(invoice.id);
+      }
+    });
+  }
+
+  function reviewTransaction() {
+    if (!invoice || busy) return;
+    setWalletPlan(undefined);
+    open('settle');
+    void perform('plan', async () => {
+      try {
+        const { plan } = await api<{ plan: WalletPlan }>('wallet-plan', { id: invoice.id });
+        setWalletPlan(plan);
+      } catch (error) {
+        await refreshInvoice(invoice.id);
+        throw error;
+      }
+    });
+  }
+
+  function sendTransaction() {
+    if (!invoice || !listing || !walletPlan) return;
+    void perform('sign', async () => {
+      const id = invoice.id;
+      setWalletPlan(undefined);
+      try {
+        const wallet = await connectWallet(listing.payer);
+        const { reservation, request, sendBefore } = await api<WalletRequest>('wallet-reserve', {
+          id, step: walletPlan.step, quoteId: walletPlan.quoteId,
+        });
+        if (sendBefore && sendBefore <= Date.now()) {
+          await api('wallet-reject', { id, reservation });
+          throw new Error('The quote expired before the wallet opened. Request a fresh one.');
+        }
+        if (await wallet.request({ method: 'eth_chainId' }) !== request.chainId) {
+          await api('wallet-reject', { id, reservation });
+          throw new Error('Switch the payer wallet back to Celo mainnet.');
+        }
+        let hash;
+        try {
+          hash = await wallet.request({ method: 'eth_sendTransaction', params: [request] });
+        } catch (error) {
+          if (walletErrorCode(error) === 4001) {
+            await api('wallet-reject', { id, reservation });
+            throw new Error('The wallet declined the transaction.');
+          }
+          throw new Error('The wallet did not confirm the broadcast. Check its activity while SettleNG reconciles the reserved nonce.');
+        }
+        if (typeof hash === 'string' && /^0x[\da-f]{64}$/i.test(hash)) await api('wallet-hash', { id, reservation, hash });
+        setPanel(undefined);
+      } finally {
+        await refreshInvoice(id);
+      }
+    });
+  }
+
+  function reconcile(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!invoice) return;
+    const hash = String(new FormData(event.currentTarget).get('hash')).trim();
+    void perform('reconcile', async () => {
+      const updated = await api<Detail>('wallet-reconcile', { id: invoice.id, ...(hash && { hash }) });
+      setDetail(updated);
+      if (updated.payment?.walletPending) throw new Error('Celo has yet to confirm the expected transaction.');
       setPanel(undefined);
     });
   }
@@ -279,7 +398,7 @@ export function Workspace() {
     if (!invoice) return;
     void perform('retry', async () => {
       await api('retry', { id: invoice.id });
-      setDetail(await api<Detail>(`invoice?id=${invoice.id}`));
+      await refreshInvoice(invoice.id);
     });
   }
 
@@ -315,9 +434,12 @@ export function Workspace() {
               {invoice ? <>
                 <strong>{invoice.reference}</strong><span className="invoice-name" title={invoice.description}>{invoice.description}</span>
                 <strong className="invoice-amount">{amount}</strong>
+                {canRevise && <button className="quiet-action" onClick={() => open('edit')} disabled={busy}>Edit</button>}
               </> : <span className="invoice-placeholder">No invoice selected</span>}
             </div>
             {payment?.issue && <p className="payment-issue" role="status">{payment.issue}</p>}
+            {approvalExpired && payment?.status !== 'paused' && <p className="payment-issue" role="status">The approval expired. Sign a new cap to continue.</p>}
+            {canQuote && !firmCost && payment.quoteExpiresAt && <p className="payment-issue" role="status">The Textile quote expired. Request a fresh quote.</p>}
             {invoice && !detailReady && !offline && <LoadingIndicator>Loading invoice details…</LoadingIndicator>}
             <div className="flow">
               <Step number="01" color="mint" icon={<FileText />} title={invoice ? 'Invoice received' : 'Receive invoice'} className="received">
@@ -326,10 +448,10 @@ export function Workspace() {
                 <div className="step-action">{invoice?.due_date ? <span className="due-date">Due {invoice.due_date}</span> :
                   <Status waiting={!invoice}>{invoice ? 'Recorded' : 'Awaiting invoice'}</Status>}</div>
               </Step>
-              <Step number="02" color="yellow" icon={<Layers />} title={payment ? 'Spend approved' : 'Approve spend'}>
+              <Step number="02" color="yellow" icon={<Layers />} title={payment && !approvalExpired ? 'Spend approved' : 'Approve spend'}>
                 <p>{payment ? `${formatAmount(payment.cap, 2)} USD₮ maximum` : 'Set the USD₮ cap and sign with your agency wallet'}</p>
                 <div className="step-action">
-                  {editable ? <button className="button primary" onClick={() => open('budget')}>{payment ? 'Update cap' : 'Approve spend'}</button>
+                  {editable ? <button className="button primary" onClick={() => open('budget')} disabled={busy}>{payment && !approvalExpired ? 'Update cap' : 'Approve spend'}</button>
                     : <Status waiting={!payment}>{payment ? 'Signed' : invoice ? (offline ? 'Approval unavailable' : 'Loading approval') : 'Awaiting approval'}</Status>}
                 </div>
               </Step>
@@ -338,21 +460,27 @@ export function Workspace() {
                 <p className="conversion-rate">{conversionCost ? <>
                   <span>{formatAmount(conversionCost, 2)} USD₮</span><ArrowRight size={21} aria-label="to" /><span>{amount}</span>
                 </> : invoice && !payment ? 'Check the current price before approval' : 'Exact-output quote from Textile FX'}</p>
-                <div className="step-action">{payment?.swapHash ? <ExplorerLink hash={payment.swapHash}>View confirmed swap</ExplorerLink> :
-                  firmCost ? <button className="button primary" onClick={() => open('quote')}>View quote</button> :
-                    invoice ? <button className="button primary" onClick={getPrice} disabled={busy}>Check price</button> :
-                      <Status waiting>Awaiting quote</Status>}</div>
+                <div className="step-action">
+                  {payment?.swapHash ? <ExplorerLink hash={payment.swapHash}>View confirmed swap</ExplorerLink> :
+                    firmCost && payment?.status === 'quoted' ? <button className="button primary" onClick={() => open('quote')} disabled={busy}>View quote</button> :
+                      canQuote ? <button className="button primary" onClick={getFirmQuote} disabled={busy}>Get firm quote</button> :
+                        invoice && !payment ? <button className="button primary" onClick={getPrice} disabled={busy}>Check price</button> :
+                          <Status waiting>Awaiting quote</Status>}
+                </div>
               </Step>
               <Step number="04" icon={<Wallet />} title="Pay and verify" className={`payout ${paid ? 'settled' : 'pending'}`}>
                 <p>{invoice ? `${amount} to contractor` : 'Send the invoiced cNGN and verify the transfer.'}</p>
                 <div className="step-action">
-                  {paid ? <button className="button primary" onClick={() => open('receipt')}>View receipt</button> :
-                    payment?.status === 'paused' && !payment.pendingHash ? <>
+                  {paid ? <><Status>Paid</Status><button className="button primary" onClick={() => open('receipt')}>View receipt</button></> :
+                    payment?.status === 'paused' && !payment.pendingStep ? <>
                       <Status waiting>Paused</Status>
                       {(payment.swapHash || new Date(payment.expiresAt) > new Date()) &&
                         <button className="quiet-action" onClick={retry} disabled={busy}>Retry</button>}
-                    </> : <Status waiting>{invoice && !detailReady ? (offline ? 'Payment status unavailable' : 'Checking payment') : invoice ? payoutLabel(payment) : 'Awaiting swap'}</Status>}
+                    </> : browserPayment && payment.status === 'swapped' && !payment.pendingStep
+                      ? <button className="button primary" onClick={reviewTransaction} disabled={busy}>Review payout</button>
+                      : <Status waiting>{invoice && !detailReady ? (offline ? 'Payment status unavailable' : 'Checking payment') : invoice ? payoutLabel(payment) : 'Awaiting swap'}</Status>}
                   {payment?.pendingHash && <ExplorerLink hash={payment.pendingHash}>View transaction</ExplorerLink>}
+                  {payment?.walletPending && <button className="quiet-action" onClick={() => open('reconcile')} disabled={busy}>Check transaction</button>}
                 </div>
               </Step>
               <Connector variant="first" /><Connector variant="second" /><Connector variant="third" />
@@ -378,7 +506,7 @@ export function Workspace() {
             <dl className="details">
               <div className="address-detail"><dt>Celo settlement wallet</dt><dd>{listing.payer}</dd></div>
               <div className="address-detail"><dt>Approves invoice budgets</dt><dd>{listing.approver}</dd></div>
-              <div><dt>Signing</dt><dd>Payer-side worker</dd></div>
+              <div><dt>Signing</dt><dd>{listing.execution === 'wallet' ? 'Payer’s browser wallet' : 'Payer-side worker'}</dd></div>
             </dl>
             <button className="button outline" onClick={logout} disabled={busy}><LogOut aria-hidden="true" />Lock workspace</button>
           </section>}
@@ -421,6 +549,15 @@ export function Workspace() {
           <ErrorMessage message={error} />
           <button className="button primary" disabled={busy}>Create invoice</button>
         </form>}
+        {panel === 'edit' && invoice && <form onSubmit={edit} aria-busy={busy}>
+          <label>Contractor’s Celo wallet<input name="recipient" maxLength={42} autoComplete="off" spellCheck={false}
+            required defaultValue={invoice.recipient} readOnly={busy} /></label>
+          <label>Invoice amount in cNGN<input name="amount" inputMode="decimal" maxLength={19}
+            required defaultValue={formatAmount(invoice.amount, 0, false)} readOnly={busy} /></label>
+          {payment && <p className="dialog-note">Changing these details requires a new spend approval.</p>}
+          <ErrorMessage message={error} />
+          <button className="button primary" disabled={busy}>Save changes</button>
+        </form>}
         {panel === 'intake' && listing && <form onSubmit={(event) => {
           event.preventDefault();
           void perform('copy', async () => {
@@ -444,12 +581,14 @@ export function Workspace() {
           <label>Maximum spend in USD₮<input name="cap" inputMode="decimal" required placeholder="40.00" maxLength={19}
             defaultValue={payment ? formatAmount(payment.cap, 2, false) : ''} /></label>
           <label>Approval expires after<select name="hours" defaultValue="1"><option value="1">1 hour</option><option value="4">4 hours</option><option value="24">24 hours</option></select></label>
-          <p className="dialog-note">Signing queues this invoice for settlement. The worker requests a firm quote within your cap. Gas is paid separately in CELO.</p>
+          <p className="dialog-note">{listing.execution === 'wallet'
+            ? 'After approval, use the payer wallet to request a firm quote and sign each Celo transaction. Gas is paid separately in CELO.'
+            : 'Signing queues this invoice for the payer-side worker. Gas is paid separately in CELO.'}</p>
           <ErrorMessage message={error} />
-          <button className="button primary" disabled={busy}>Sign and queue payment</button>
+          <button className="button primary" disabled={busy}>{listing.execution === 'wallet' ? 'Sign spend approval' : 'Sign and queue payment'}</button>
         </form>}
         {panel === 'preview' && <>
-          <p className="dialog-note">Textile’s indicative price. The worker obtains a firm quote before sending the swap.</p>
+          <p className="dialog-note">Textile’s indicative price. The firm quote is checked against your signed cap before conversion.</p>
           <dl className="details"><div><dt>Contractor receives</dt><dd>{amount}</dd></div>
             {preview && <div><dt>Indicative cost</dt><dd>{formatAmount(preview, 2)} USD₮</dd></div>}</dl>
           {operation === 'price' && <LoadingSummary />}
@@ -458,13 +597,42 @@ export function Workspace() {
           {error && <button className="button outline" onClick={getPrice}>Refresh price</button>}
         </>}
         {panel === 'quote' && <>
-          {firmCost && payment?.quoteExpiresAt ? <dl className="details">
-            <div><dt>Contractor receives</dt><dd>{amount}</dd></div>
-            <div><dt>Quoted cost</dt><dd>{formatAmount(firmCost, 2)} USD₮</dd></div>
-            <div><dt>Approved limit</dt><dd>{formatAmount(payment.cap, 2)} USD₮</dd></div>
-            <div><dt>Expires</dt><dd><time dateTime={payment.quoteExpiresAt}>{dateTime(payment.quoteExpiresAt)}</time></dd></div>
-          </dl> : <p role="status" className="dialog-note">This quote is no longer active. Check the invoice for the latest status.</p>}
+          {firmCost && payment?.quoteExpiresAt ? <>
+            <dl className="details">
+              <div><dt>Contractor receives</dt><dd>{amount}</dd></div>
+              <div><dt>Quoted cost</dt><dd>{formatAmount(firmCost, 2)} USD₮</dd></div>
+              <div><dt>Approved limit</dt><dd>{formatAmount(payment.cap, 2)} USD₮</dd></div>
+              <div><dt>Expires</dt><dd><time dateTime={payment.quoteExpiresAt}>{dateTime(payment.quoteExpiresAt, true)}</time></dd></div>
+            </dl>
+            {browserPayment && !payment.pendingStep && <button className="button primary" onClick={reviewTransaction} disabled={busy}>Review next transaction</button>}
+          </> : !busy && !error && <p role="status" className="dialog-note">This quote is no longer active.</p>}
+          {canQuote && !firmCost && !busy && <button className="button outline" onClick={getFirmQuote}>Request fresh quote</button>}
+          <ErrorMessage message={error} />
         </>}
+        {panel === 'settle' && <>
+          {walletPlan && <dl className="details">
+            <div><dt>Transaction</dt><dd>{stepLabels[walletPlan.step]}</dd></div>
+            <div><dt>{walletPlan.step === 'payout' ? 'Contractor receives' : 'Invoice amount'}</dt><dd>{amount}</dd></div>
+            {firmCost && <div><dt>Textile quote</dt><dd>{formatAmount(firmCost, 2)} USD₮</dd></div>}
+            <div><dt>Estimated network fee</dt><dd>{walletPlan.fee} CELO</dd></div>
+            {walletPlan.step !== 'payout' && payment?.quoteExpiresAt && <div><dt>Quote expires</dt>
+              <dd><time dateTime={payment.quoteExpiresAt}>{dateTime(payment.quoteExpiresAt, true)}</time></dd></div>}
+            {walletPlan.step === 'payout' && invoice && <div className="address-detail"><dt>Contractor’s wallet</dt><dd>{invoice.recipient}</dd></div>}
+          </dl>}
+          <ErrorMessage message={error} />
+          {walletPlan && (walletPlan.step === 'payout' || firmCost)
+            ? <button className="button primary" onClick={sendTransaction} disabled={busy}>Sign in wallet</button>
+            : !busy && (canQuote && !firmCost
+              ? <button className="button outline" onClick={getFirmQuote}>Request fresh quote</button>
+              : !payment?.pendingStep && (payment?.status === 'quoted' || payment?.status === 'swapped') &&
+                <button className="button outline" onClick={reviewTransaction}>Review again</button>)}
+        </>}
+        {panel === 'reconcile' && <form onSubmit={reconcile} aria-busy={busy}>
+          <p className="dialog-note">Check the payer wallet for the transaction. SettleNG verifies the transaction against the reserved Celo nonce.</p>
+          <label>Transaction hash (optional)<input name="hash" maxLength={66} placeholder="0x…" readOnly={busy} /></label>
+          <ErrorMessage message={error} />
+          <button className="button primary" disabled={busy}>Check on Celo</button>
+        </form>}
         {panel === 'receipt' && invoice && payment?.paidAt && payment.spent && payment.swapHash && payment.payoutHash && <>
           <p className="dialog-note receipt-status"><CircleCheck aria-hidden="true" />Confirmed on Celo mainnet</p>
           <dl className="details">
@@ -490,6 +658,7 @@ function payoutLabel(payment: Payment | null) {
   if (payment.pendingStep === 'swap') return 'Confirming swap';
   if (payment.swapHash) return 'Preparing payout';
   if (payment.pendingStep) return 'Confirming allowance';
+  if (payment.execution === 'wallet') return 'Awaiting swap';
   return payment.status === 'quoted' ? 'Preparing swap' : 'Awaiting worker';
 }
 

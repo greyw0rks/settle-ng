@@ -1,6 +1,6 @@
 # SettleNG
 
-SettleNG is an invoice payment website for Nigerian contractors and the agencies that pay them. A contractor submits a fixed cNGN invoice. The agency signs a maximum USD₮ spend. A payer-side worker obtains an exact-output Textile quote, settles it on Celo, and verifies the contractor’s transfer before the website publishes a receipt link.
+SettleNG is an invoice payment website for Nigerian contractors and the agencies that pay them. A contractor submits a fixed cNGN invoice. The agency signs a maximum USD₮ spend. SettleNG checks an exact-output Textile quote, prepares the Celo transactions for the payer’s wallet, and verifies the contractor’s transfer before publishing a private receipt.
 
 [Live website](https://settle-ng-eta.vercel.app/)
 
@@ -13,22 +13,25 @@ npm ci
 cp .env.example .env.local
 ```
 
-Set `DATABASE_URL`, `WORKSPACE_ORIGIN`, `WORKSPACE_ID`, `WORKSPACE_ACCESS_KEY`, `PAYER_ADDRESS`, and `APPROVER_ADDRESS` in `.env.local`. Use `http://localhost:3000` locally and the exact HTTPS origin for a hosted website. Generate a unique workspace ID and access key with `openssl rand -hex 32` twice. Prefix the workspace ID with `0x`. The approver is the agency’s browser-wallet address and defaults to the payer when left blank.
+Set `DATABASE_URL`, `WORKSPACE_ORIGIN`, `WORKSPACE_ID`, `WORKSPACE_ACCESS_KEY`, and `PAYER_ADDRESS` in `.env.local`. Set `CELO_ATTRIBUTION_CODE` to the tag assigned by Loops. Use `http://localhost:3000` locally and the exact HTTPS origin for a hosted website. Generate a unique workspace ID and access key with `openssl rand -hex 32` twice. Prefix the workspace ID with `0x`. The agency can set an `APPROVER_ADDRESS` or approve with the payer wallet.
 
 ```sh
 node --env-file=.env.local --import tsx scripts/migrate.ts
 npm run dev
 ```
 
-Open [localhost:3000](http://localhost:3000) for the public homepage. **Open workspace** takes you to the four-step payment workspace at `/workspace`. Select **Unlock workspace** to access the agency’s invoices. Under **Invoices**, use **Share invoice link** for contractor intake and **Refresh invoices** to see newly submitted invoices. Contractors can open the link directly or paste it on the **For contractors** page at `/submit`. Changing the workspace access key replaces the intake link and expires existing workspace sessions. The agency can also enter an invoice directly.
+Open [localhost:3000](http://localhost:3000) for the public homepage. **Open workspace** takes you to the four-step payment workspace at `/workspace`. Select **Unlock workspace** to access the agency’s invoices. Under **Invoices**, use **Share invoice link** for contractor intake and **Refresh invoices** to see newly submitted invoices. Contractors get a private tracking link when they submit. Changing the workspace access key replaces the intake link and expires workspace sessions. The agency can also enter an invoice directly.
 
-Select an invoice in **Payments**. **Check price** fetches an indicative Textile price. **Approve spend** opens a wallet signature for the recipient, exact cNGN amount, USD₮ cap, and expiry. Signing queues settlement. Once the worker confirms the transfer, **View receipt** shows both transaction links and a shareable receipt for the contractor.
+1. Select an invoice in **Payments**. **Check price** fetches an indicative quote. **Approve spend** opens a wallet signature for the invoice version, recipient, exact cNGN amount, USD₮ cap, and expiry. Editing the recipient or amount requires reapproval.
+2. Choose **Get firm quote**, sign the Textile proof of funds with the payer wallet, and review the exact Celo transaction. SettleNG shows the expected USD₮ debit, cNGN amount, quote expiry, and estimated CELO network fee for the next transaction. Sign the exact allowance if required, then sign the swap.
+3. After the swap confirms, choose **Review payout** and sign the contractor transfer. SettleNG checks the receipt and cNGN transfer logs before showing **Paid**. The contractor’s private tracking link opens the same verified receipt.
+4. If the wallet window closes or the broadcast result is unclear, reopen the invoice. The workspace looks up the transaction by its reserved Celo nonce. Use **Check transaction** to supply the hash if you have it. A known wallet rejection allows a retry. A different transaction at that nonce sends the invoice to review.
 
-For hosting, run the migration against the hosted database and configure the same website variables on a Node.js host. Build with `npm run build` and serve with `npm start` on a self-hosted server. The website needs the two public wallet addresses. Keep the settlement key in the payer-side process.
+For hosting, run the migration against the hosted database before deploying and configure the same website variables on a Node.js host. Build with `npm run build` and serve with `npm start` on a self-hosted server. Use a dedicated payer wallet so unrelated transactions cannot take its next nonce.
 
-## Run the payer-side worker
+## Optional payer-side worker
 
-On the payer’s machine, copy `.env.worker.example` to a private file outside the repo. Use the same database, workspace ID, payer and approver addresses as the website. Set `PAYER_PRIVATE_KEY` for the dedicated settlement wallet, `CELO_ATTRIBUTION_CODE` from Loops, and optionally `CELO_RPC_URL` for a Celo mainnet RPC. The wallet pays in USD₮ and uses CELO for gas.
+Set `SETTLEMENT_MODE=worker` on the website to queue newly approved invoices for the worker. On the payer’s machine, copy `.env.worker.example` to a private file outside the repo. Use the same database, workspace ID, payer and approver addresses as the website. Set `PAYER_PRIVATE_KEY` for the dedicated settlement wallet, `CELO_ATTRIBUTION_CODE` from Loops, and optionally `CELO_RPC_URL`. Keep the key on the payer’s machine. The wallet pays in USD₮ and uses CELO for gas.
 
 When the payer is ready to settle signed invoices, start the worker from the repo.
 
@@ -36,7 +39,7 @@ When the payer is ready to settle signed invoices, start the worker from the rep
 node --env-file="$HOME/.config/settleng/worker.env" --import tsx scripts/worker.ts --execute
 ```
 
-The worker checks the firm quote against the signed cap, stages tagged transactions before sending them, and reconciles them by hash on restart. A paused payment can be retried from the website. If the swap already confirmed, retry resumes at payout. For **Needs review**, inspect the recorded transaction on Celo before taking action. Use a dedicated wallet for SettleNG so unrelated transactions cannot take its next nonce.
+The worker checks the firm quote against the signed cap, stages tagged transactions before sending them, and reconciles them by hash on restart. A paused payment can be retried from the website. If the swap already confirmed, retry resumes at payout. Stop the worker before starting a browser-wallet payment with the same payer.
 
 ## Verify and register
 

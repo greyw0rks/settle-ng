@@ -28,11 +28,11 @@ const questions = [
   },
   {
     title: 'What if the exchange price moves?',
-    answer: 'The payer-side worker requests a firm Textile quote before conversion. If the cost is above the signed USD₮ cap, the payment pauses. The agency can retry within the approval window or sign a new cap.',
+    answer: 'SettleNG requests a firm Textile quote before conversion. If the cost is above the signed USD₮ cap, the payment pauses. The agency can retry within the approval window or sign a new cap.',
   },
   {
     title: 'Who controls the payment wallet?',
-    answer: 'The agency runs the settlement worker with its own Celo wallet. The signing key stays on the agency’s machine, and transaction fees are paid separately in CELO.',
+    answer: 'The agency signs with its Celo wallet. The wallet holds the signing key, and transaction fees are paid separately in CELO.',
   },
   {
     title: 'How do both sides verify payment?',
@@ -81,7 +81,7 @@ export default function Home() {
           sizes="(max-width: 820px) 94vw, 48vw" />
         <div className="contractor-copy">
           <h2 id="contractor-title" className="site-heading">Have an invoice to send?</h2>
-          <p>Ask your agency for its SettleNG link. Submit your invoice with the amount in cNGN and the Celo wallet where you want to receive it.</p>
+          <p>Ask your agency for its SettleNG link. Submit your cNGN amount and receiving wallet, then save the private link to track payment and open your receipt.</p>
           <Link href="/submit" className="site-text-link">Open an invoice link<ArrowRight aria-hidden="true" size={19} /></Link>
         </div>
       </section>
