@@ -1,8 +1,28 @@
 # SettleNG
 
-SettleNG is an invoice payment website for Nigerian contractors and the agencies that pay them. A contractor submits a fixed cNGN invoice. The agency signs a maximum USD₮ spend. SettleNG checks an exact-output Textile quote, prepares the Celo transactions for the payer’s wallet, and verifies the contractor’s transfer before publishing a private receipt.
+Pay Nigerian contractors the exact cNGN they invoice from the USD₮ your agency already holds. SettleNG checks an exact-output Textile quote against the agency’s approved budget, prepares the transactions for the payer’s Celo wallet, and issues a receipt once the contractor’s transfer is verified.
 
 [Live website](https://settle-ng-eta.vercel.app/)
+
+## Onchain proof
+
+SettleNG is entering Stablecoin Corridors. The listed payer is `0xc61bbc0cf5694ef410a578a9833f77c173790450` and the Loops tag is `celo_a3c6fa45e214`. [Payer activity on CeloScan](https://celoscan.io/address/0xc61bbc0cf5694ef410a578a9833f77c173790450) · [Live agent metadata](https://settle-ng-eta.vercel.app/agent.json)
+
+| Track requirement | Evidence |
+| --- | --- |
+| ERC-8004 identity | Awaiting the wallet owner’s registration |
+| Tagged Textile conversion on Celo mainnet | Awaiting the first funded pilot invoice |
+| cNGN payout to an independent contractor | Awaiting the first confirmed payout |
+
+Once the three transactions confirm, use the registration, swap, and payout hashes from SettleNG and the original cNGN invoice amount to generate a redacted Markdown receipt. The command checks the registry, attribution tags, and exact token transfers using public Celo data. It leaves out invoice references, descriptions, and private links.
+
+```sh
+PAYER_ADDRESS=0xc61bbc0cf5694ef410a578a9833f77c173790450 \
+  CELO_ATTRIBUTION_CODE=celo_a3c6fa45e214 \
+  npm run --silent proof -- REGISTRATION_HASH SWAP_HASH PAYOUT_HASH INVOICE_CNGN > proof.md
+```
+
+Link the verified receipt here for judging. Confirm that the invoice is genuine and the receiving wallet belongs to a contractor funded independently of the team and its main funder. Document the pilot agency and its experience with permission. [Stablecoin Corridors requirements](https://www.loops.house/agents-open-for-business)
 
 ## Run the website
 
@@ -70,7 +90,7 @@ node --env-file="$HOME/.config/settleng/worker.env" --import tsx scripts/registe
 
 Check the hash in Agent settings to include the verified registration in the live metadata. [Textile RFQ documentation](https://fx-docs.textilecredit.com/api/v2/rfq.html) · [Celo ERC-8004 documentation](https://docs.celo.org/build/agents/8004)
 
-The agency approval in this release is checked by the payer-side worker. Altana’s onchain session limits and revocation are a separate track integration.
+The browser-wallet flow checks the signed cap before preparing transactions for the payer to sign. The optional payer-side worker executes after the agency signs its cap. Altana’s onchain session limits and revocation are a separate track integration.
 
 ## Site assets
 

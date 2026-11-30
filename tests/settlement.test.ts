@@ -12,9 +12,10 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { celo } from 'viem/chains';
 import { approvalData } from '../lib/approval';
 import { checkRegistration, prepareRegistration, publishedAgentId } from '../lib/agent-registration';
-import { hasTag, reactor, registry, tokens } from '../lib/chain';
+import { hasTag, reactor, registry, tagged, tokens } from '../lib/chain';
 import { latestPayment, pendingTransaction, pendingWalletIntent, pool, type Database, type WalletIntent, type WalletStep } from '../lib/db';
 import { identityAbi, registeredAgentId, registrationCall } from '../lib/identity';
+import { verifyPaymentProof } from '../lib/payment-proof';
 import { processPayment, type Worker } from '../lib/settlement';
 import { planWalletCall, quoteForWallet, reconcileWalletCall, rejectWalletCall } from '../lib/wallet-settlement';
 import { storedQuote, textileOrderAbi, validateQuote } from '../lib/textile';
@@ -358,4 +359,27 @@ test('checks registry ownership, metadata URI and exact Loops-tagged calldata in
   assert.equal(registeredAgentId(tx, receipt, payer.address, 'https://another.example/agent.json', code), undefined);
   assert.equal(registeredAgentId(tx, receipt, payer.address, metadataUri, 'different_tag'), undefined);
   assert.equal(registeredAgentId(tx, receipt, approver.address, metadataUri, code), undefined);
+});
+
+test('produces payment proof only for a tagged conversion followed by the exact tagged payout', () => {
+  const swapData = fixture().transactions.swap.data;
+  const payoutData = encodeFunctionData({ abi: erc20Abi, functionName: 'transfer', args: [recipient, BigInt(amount)] });
+  const conversion = {
+    tx: { from: payer.address, to: reactor, input: tagged(swapData, code), value: 0n },
+    receipt: {
+      from: payer.address, status: 'success', blockNumber: 120n, transactionIndex: 0,
+      logs: [transfer(tokens.cngn, maker, payer.address, BigInt(amount)), transfer(tokens.usdt, payer.address, maker, BigInt(cost))],
+    } as TransactionReceipt,
+  };
+  const payout = {
+    tx: { from: payer.address, to: tokens.cngn, input: tagged(payoutData, code), value: 0n },
+    receipt: {
+      from: payer.address, status: 'success', blockNumber: 121n, transactionIndex: 0,
+      logs: [transfer(tokens.cngn, payer.address, recipient, BigInt(amount))],
+    } as TransactionReceipt,
+  };
+  assert.deepEqual(verifyPaymentProof(conversion, payout, payer.address, BigInt(amount), code), { spent: BigInt(cost), delivered: BigInt(amount) });
+  assert.throws(() => verifyPaymentProof(conversion, { ...payout, tx: { ...payout.tx, input: payoutData } }, payer.address, BigInt(amount), code), /tagged cNGN/);
+  assert.throws(() => verifyPaymentProof(conversion, payout, payer.address, BigInt(amount) + 1n, code), /invoice amount/);
+  assert.throws(() => verifyPaymentProof(conversion, { ...payout, receipt: { ...payout.receipt, blockNumber: 119n } }, payer.address, BigInt(amount), code), /precede/);
 });

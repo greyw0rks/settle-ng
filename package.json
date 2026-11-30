@@ -11,6 +11,7 @@
     "worker": "node --import tsx scripts/worker.ts",
     "quote": "node --import tsx scripts/preview.ts",
     "register": "node --import tsx scripts/register.ts",
+    "proof": "node --import tsx scripts/proof.ts",
     "test": "node --import tsx --test tests/*.test.ts"
   },
   "dependencies": {

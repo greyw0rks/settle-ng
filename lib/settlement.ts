@@ -1,13 +1,13 @@
 import { randomBytes } from 'node:crypto';
 import {
-  encodeFunctionData, erc20Abi, isAddressEqual, keccak256, parseEventLogs,
+  encodeFunctionData, erc20Abi, isAddressEqual, keccak256,
   TransactionNotFoundError, TransactionReceiptNotFoundError, verifyTypedData,
   type Address, type Hex, type TransactionReceipt,
 } from 'viem';
 import type { PrivateKeyAccount } from 'viem/accounts';
 import { celo } from 'viem/chains';
 import { approvalData } from './approval';
-import { celoClient, hasTag, reactor, tagged, tokens } from './chain';
+import { celoClient, hasTag, reactor, tagged, tokens, tokenTransfers } from './chain';
 import { workspaceConfig } from './config';
 import { paymentSelect, pendingTransaction, type Database, type PaymentRow, type Step, type TransactionRow } from './db';
 import { QuoteUnavailable, reportSwap, requestQuote, storedQuote, validateQuote, type FirmQuote } from './textile';
@@ -26,14 +26,10 @@ export async function setState(db: Database, id: string, status: PaymentRow['sta
   await db.query('UPDATE payment_attempts SET status = $2, issue = $3 WHERE id = $1', [id, status, issue]);
 }
 
-function transfers(receipt: TransactionReceipt, token: Address) {
-  return parseEventLogs({ abi: erc20Abi, eventName: 'Transfer', logs: receipt.logs.filter((log) => isAddressEqual(log.address, token)) });
-}
-
 function swapSpend(receipt: TransactionReceipt, payment: PaymentRow) {
-  const received = transfers(receipt, tokens.cngn).filter(({ args }) => isAddressEqual(args.to, payment.payer))
+  const received = tokenTransfers(receipt, tokens.cngn).filter(({ args }) => isAddressEqual(args.to, payment.payer))
     .reduce((sum, { args }) => sum + args.value, 0n);
-  const spent = transfers(receipt, tokens.usdt).filter(({ args }) => isAddressEqual(args.from, payment.payer))
+  const spent = tokenTransfers(receipt, tokens.usdt).filter(({ args }) => isAddressEqual(args.from, payment.payer))
     .reduce((sum, { args }) => sum + args.value, 0n);
   const quote = storedQuote.parse(payment.quote);
   if (received !== BigInt(payment.amount) || spent !== BigInt(quote.quote.takerPays) || spent > BigInt(payment.cap)) {
@@ -43,7 +39,7 @@ function swapSpend(receipt: TransactionReceipt, payment: PaymentRow) {
 }
 
 function verifyPayout(receipt: TransactionReceipt, payment: PaymentRow) {
-  const sent = transfers(receipt, tokens.cngn).filter(({ args }) => isAddressEqual(args.from, payment.payer));
+  const sent = tokenTransfers(receipt, tokens.cngn).filter(({ args }) => isAddressEqual(args.from, payment.payer));
   if (sent.length !== 1 || !isAddressEqual(sent[0].args.to, payment.recipient) || sent[0].args.value !== BigInt(payment.amount)) {
     throw new NeedsReview('The confirmed payout does not contain the exact contractor transfer. Review it before retrying.');
   }
