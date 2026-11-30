@@ -4,6 +4,7 @@ import type { approvalData } from '../lib/approval';
 import type { textileProofData } from '../lib/textile-proof';
 
 type Provider = { request: (request: { method: string; params?: unknown[] }) => Promise<unknown> };
+type WalletWindow = Window & { ethereum?: Provider; okxwallet?: Provider };
 
 export type WalletRequest = {
   reservation: string; sendBefore: number | null;
@@ -53,12 +54,35 @@ async function walletChainId(wallet: Provider) {
   return typeof chainId === 'string' ? chainId.toLowerCase() : chainId;
 }
 
+function selectedAddress(accounts: unknown) {
+  const first = Array.isArray(accounts) && accounts[0];
+  return typeof first === 'string' ? first.toLowerCase() : undefined;
+}
+
+async function connectedAddress(wallet: Provider) {
+  try {
+    return selectedAddress(await wallet.request({ method: 'eth_accounts' }));
+  } catch {
+    return undefined;
+  }
+}
+
+async function chooseWallet(browser: WalletWindow, expected: string) {
+  const injected = typeof browser.ethereum?.request === 'function' ? browser.ethereum : undefined;
+  const okx = typeof browser.okxwallet?.request === 'function' ? browser.okxwallet : undefined;
+  if (!okx || !injected || okx === injected) return okx ?? injected;
+
+  const [okxAccount, injectedAccount] = await Promise.all([connectedAddress(okx), connectedAddress(injected)]);
+  if (injectedAccount === expected && okxAccount !== expected) return injected;
+  return okx;
+}
+
 export async function connectWallet(expected: Address) {
-  const wallet = (window as Window & { ethereum?: Provider }).ethereum;
+  const address = expected.toLowerCase();
+  const wallet = await chooseWallet(window, address);
   if (!wallet) throw new Error('Open SettleNG in a browser with an Ethereum wallet extension.');
   const addresses = await requestWallet(wallet, { method: 'eth_requestAccounts' }, 'Could not connect your wallet.');
-  const selected = Array.isArray(addresses) && addresses[0];
-  if (typeof selected !== 'string' || selected.toLowerCase() !== expected.toLowerCase()) {
+  if (selectedAddress(addresses) !== address) {
     throw new Error(`Select the configured wallet ${expected} and try again.`);
   }
   const chainId = numberToHex(celo.id);
