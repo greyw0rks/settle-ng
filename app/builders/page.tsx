@@ -90,7 +90,7 @@ export default async function BuildersPage() {
         <section id="submit-prototype" tabIndex={-1} className="builder-entry" aria-labelledby="builder-entry-title">
           <h2 id="builder-entry-title">Submit your prototype</h2>
           {status === 'open' && <>
-            <p>Send a live link and show how you used each skill. We review entries in the order they arrive and contact the winner on X.</p>
+            <p>Share a link anyone can open and show how you used each skill. We review entries in order and contact the winner on X.</p>
             <BuilderEntryForm />
           </>}
           {status === 'closed' && <p>Entries are closed. We’ve selected the first qualifying submission.</p>}

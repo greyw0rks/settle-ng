@@ -57,7 +57,7 @@ export function BuilderEntryForm() {
       <input name="handle" placeholder="@yourname" pattern="@?[A-Za-z0-9_]{1,15}" maxLength={16}
         autoComplete="username" autoCapitalize="none" spellCheck={false} required readOnly={sending} />
     </label>
-    <label>Live prototype URL
+    <label>Public prototype URL
       <input name="url" type="url" placeholder="https://…" maxLength={2048}
         autoComplete="url" autoCapitalize="none" spellCheck={false} required readOnly={sending} />
     </label>
