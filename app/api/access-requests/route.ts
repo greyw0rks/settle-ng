@@ -1,8 +1,7 @@
-import { createHmac } from 'node:crypto';
-import { isIP } from 'node:net';
 import { NextRequest, NextResponse } from 'next/server';
 import { accessRequest, saveAccessRequest } from '../../../lib/access-requests';
 import { webConfig } from '../../../lib/config';
+import { intakeSource } from '../../../lib/public-intake';
 import { requireOrigin } from '../../../lib/web-access';
 import { WorkspaceError } from '../../../lib/workspace-data';
 
@@ -15,10 +14,8 @@ export async function POST(request: NextRequest) {
     const input = accessRequest.safeParse(await request.json());
     if (!input.success) return NextResponse.json({ error: input.error.issues[0].message }, { status: 400 });
 
-    const forwarded = process.env.VERCEL === '1' ? request.headers.get('x-vercel-forwarded-for')?.trim() : undefined;
-    const clientIp = forwarded && isIP(forwarded) ? forwarded : null;
-    const sourceHash = createHmac('sha256', accessKey).update(`settleng:access:${clientIp ?? 'shared'}`).digest('hex');
-    const retryAfter = await saveAccessRequest(input.data, sourceHash, clientIp ? 8 : 30);
+    const { sourceHash, hourlyLimit } = intakeSource(request, accessKey, 'access');
+    const retryAfter = await saveAccessRequest(input.data, sourceHash, hourlyLimit);
     if (retryAfter !== null) {
       return NextResponse.json({ error: 'Too many requests. Try again in a little while.' },
         { status: 429, headers: { 'Retry-After': String(retryAfter) } });

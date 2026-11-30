@@ -64,6 +64,12 @@ npm run access-requests -- finance@example.com
 
 Confirm the payer address with the agency by email before provisioning. Set up a dedicated database and deployment for the agency and share its workspace URL and access key privately. Existing agencies can use **Open workspace** or **Already have access?** to reach the unlock screen.
 
+## X Builder Program
+
+Share [the builder program](https://settlengx.vercel.app/builders) on X. Builders use the linked brand kit and five design skills to create a browser prototype of the invoice, approval, conversion, and receipt flow. The first qualifying entry earns $5. The form records a receipt and submission time, and an exact retry returns the same receipt.
+
+Review entries from earliest to latest with `npm run builder-entries` using the production database connection. Verify the prototype, skill notes, and X handle before recording the first qualifying entry. Use `npm run builder-entries -- winner ENTRY_ID` to record that entry and close submissions. Contact the winner on X and share a private invoice link to arrange the payout.
+
 ## Optional payer-side worker
 
 Set `SETTLEMENT_MODE=worker` on the website to queue newly approved invoices for the worker. On the payer’s machine, copy `.env.worker.example` to a private file outside the repo. Use the same database, workspace ID, payer and approver addresses as the website. Set `PAYER_PRIVATE_KEY` for the dedicated settlement wallet, `CELO_ATTRIBUTION_CODE` from Loops, and optionally `CELO_RPC_URL`. Keep the key on the payer’s machine. The wallet pays in USD₮ and uses CELO for gas.

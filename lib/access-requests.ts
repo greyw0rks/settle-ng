@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { address } from './approval';
 import { transaction, type Database } from './db';
+import { intakeRetryAfter } from './public-intake';
 
 export const accessRequest = z.object({
   agency: z.string().trim().min(1, 'Enter the agency name.').max(120).regex(/^[^\p{Cc}]+$/u, 'Enter the agency name on one line.'),
@@ -22,13 +23,8 @@ export function saveAccessRequest(input: AccessRequest, sourceHash: string, hour
     );
     if (previous?.agency === input.agency && previous.contact === input.contact && previous.payer === input.payer) return null;
 
-    const { rows: [usage] } = await db.query<{ count: number; retry_after: number | null }>(`
-      SELECT count(*)::integer AS count,
-        ceil(extract(epoch FROM min(created_at) + interval '1 hour' - statement_timestamp()))::integer AS retry_after
-      FROM access_requests
-      WHERE source_hash = $1 AND created_at > statement_timestamp() - interval '1 hour'
-    `, [sourceHash]);
-    if (usage.count >= hourlyLimit) return Math.max(usage.retry_after ?? 1, 1);
+    const retryAfter = await intakeRetryAfter(db, 'access_requests', sourceHash, hourlyLimit);
+    if (retryAfter !== null) return retryAfter;
 
     await db.query('INSERT INTO access_requests (agency, contact, email, payer, source_hash) VALUES ($1, $2, $3, $4, $5)',
       [input.agency, input.contact, input.email, input.payer, sourceHash]);

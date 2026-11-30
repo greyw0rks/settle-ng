@@ -106,3 +106,17 @@ CREATE TABLE IF NOT EXISTS access_requests (
 
 CREATE INDEX IF NOT EXISTS access_request_email_lookup ON access_requests (email, id DESC);
 CREATE INDEX IF NOT EXISTS access_request_source_window ON access_requests (source_hash, created_at);
+
+CREATE TABLE IF NOT EXISTS builder_entries (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  handle text NOT NULL CHECK (handle ~ '^[a-z0-9_]{1,15}$'),
+  url text NOT NULL CHECK (length(url) BETWEEN 1 AND 2048 AND url LIKE 'https://%'),
+  notes text NOT NULL CHECK (length(notes) BETWEEN 1 AND 2000),
+  entry_hash text NOT NULL UNIQUE CHECK (entry_hash ~ '^[0-9a-f]{64}$'),
+  source_hash text NOT NULL CHECK (source_hash ~ '^[0-9a-f]{64}$'),
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  winner_at timestamptz
+);
+
+CREATE INDEX IF NOT EXISTS builder_entry_source_window ON builder_entries (source_hash, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS builder_entry_one_winner ON builder_entries ((true)) WHERE winner_at IS NOT NULL;

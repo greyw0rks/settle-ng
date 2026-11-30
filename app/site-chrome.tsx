@@ -20,6 +20,7 @@ export function SiteFooter() {
   return <footer className="site-frame site-footer">
     <Link href="/" className="site-brand"><ArrowRightLeft aria-hidden="true" size={22} strokeWidth={2.6} />SettleNG</Link>
     <nav aria-label="Resources">
+      <Link href="/builders">Builder program</Link>
       <a href="https://celo.org/">Celo<ArrowUpRight aria-hidden="true" size={14} /></a>
       <a href="https://docs.textilecredit.com/api/v2/rfq">Textile FX<ArrowUpRight aria-hidden="true" size={14} /></a>
       <a href="/agent.json">Agent metadata<ArrowUpRight aria-hidden="true" size={14} /></a>
