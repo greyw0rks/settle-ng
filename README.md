@@ -10,16 +10,18 @@ SettleNG is entering Stablecoin Corridors. The listed payer is `0xc61bbc0cf5694e
 
 | Track requirement | Evidence |
 | --- | --- |
-| ERC-8004 identity | Awaiting the wallet owner’s registration |
+| ERC-8004 identity | Agent **#10185** on Celo mainnet. [Tagged registration](https://celoscan.io/tx/0x50c7f5d1a35ad461c216a9af17acecbdd992843c4544b351d44b8f898993cf23) |
 | Tagged Textile conversion on Celo mainnet | Awaiting the first funded pilot invoice |
 | cNGN payout to an independent contractor | Awaiting the first confirmed payout |
 
-Once the three transactions confirm, use the registration, swap, and payout hashes from SettleNG and the original cNGN invoice amount to generate a redacted Markdown receipt. The command checks the registry, attribution tags, and exact token transfers using public Celo data. It leaves out invoice references, descriptions, and private links.
+Once the swap and payout confirm, use their hashes and the original cNGN invoice amount to generate a redacted Markdown receipt. The command checks the registry, attribution tags, and exact token transfers using public Celo data. It leaves out invoice references, descriptions, and private links.
 
 ```sh
 PAYER_ADDRESS=0xc61bbc0cf5694ef410a578a9833f77c173790450 \
   CELO_ATTRIBUTION_CODE=celo_a3c6fa45e214 \
-  npm run --silent proof -- REGISTRATION_HASH SWAP_HASH PAYOUT_HASH INVOICE_CNGN > proof.md
+  npm run --silent proof -- \
+    0x50c7f5d1a35ad461c216a9af17acecbdd992843c4544b351d44b8f898993cf23 \
+    SWAP_HASH PAYOUT_HASH INVOICE_CNGN > proof.md
 ```
 
 Link the verified receipt here for judging. Confirm that the invoice is genuine and the receiving wallet belongs to a contractor funded independently of the team and its main funder. Document the pilot agency and its experience with permission. [Stablecoin Corridors requirements](https://www.loops.house/agents-open-for-business)
