@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import {
   formatEther, isAddressEqual, numberToHex, TransactionNotFoundError, TransactionReceiptNotFoundError,
-  verifyTypedData, type Hex,
+  verifyTypedData, type Address, type Hex,
 } from 'viem';
 import { celo } from 'viem/chains';
 import { z } from 'zod';
-import { celoClient, getAttributionCode } from './chain';
+import { celoClient, getAttributionCode, hasTag } from './chain';
 import { workspaceConfig } from './config';
-import { latestPayment, paymentSelect, pendingWalletIntent, pool, transaction, type Database, type PaymentRow, type WalletIntent } from './db';
+import { latestPayment, paymentSelect, pendingWalletIntent, pool, transaction, type Database, type PaymentRow, type WalletIntent, type WalletStep } from './db';
 import { confirmations, NeedsReview, nextCall, quoteBuffer, recordOutcome, saveQuote, setState, tryReport, verifyApproval, type Chain } from './settlement';
 import { QuoteUnavailable, requestQuoteForPayer, textileProof } from './textile';
 import { textileProofData } from './textile-proof';
@@ -32,7 +32,7 @@ async function withPayment<T>(id: string, run: (db: Database, job: PaymentRow) =
   });
 }
 
-async function checkChain(client: Chain) {
+export async function checkChain(client: Chain) {
   if (await client.getChainId() !== celo.id) throw new WorkspaceError('SettleNG could not confirm the Celo mainnet connection.', 503);
 }
 
@@ -86,6 +86,8 @@ export async function quoteForWallet(id: string, proof: z.infer<typeof textilePr
 }
 
 async function checkWalletAvailable(db: Database, job: PaymentRow) {
+  const registration = await db.query("SELECT 1 FROM wallet_intents WHERE payer = $1 AND step = 'register' AND result IS NULL", [job.payer]);
+  if (registration.rowCount) throw new WorkspaceError('Check the pending agent registration in Agent settings before settling the invoice.');
   const { rowCount } = await db.query(`${paymentSelect}
     WHERE a.payer = $1 AND (
       p.status = 'review'
@@ -94,6 +96,26 @@ async function checkWalletAvailable(db: Database, job: PaymentRow) {
       OR (p.id <> $2 AND p.swap_hash IS NOT NULL AND p.status <> 'paid')
     ) LIMIT 1`, [job.payer, job.id]);
   if (rowCount) throw new WorkspaceError('Resolve the payer wallet’s current payment before sending another transaction.');
+}
+
+export async function reserveWalletTransaction(
+  db: Database, client: Chain, payer: Address, call: { step: WalletStep; target: Address; data: Hex },
+  attemptId: string | null, sendBefore: number | null,
+) {
+  if (!hasTag(call.data, getAttributionCode())) throw new WorkspaceError('The Celo attribution tag is missing from the transaction.');
+  const block = await client.getBlockNumber({ cacheTime: 0 });
+  const [nonce, pending] = await Promise.all([
+    client.getTransactionCount({ address: payer, blockNumber: block }),
+    client.getTransactionCount({ address: payer, blockTag: 'pending' }),
+  ]);
+  if (nonce !== pending) throw new WorkspaceError('The payer wallet has another Celo transaction in progress. Wait for it to confirm.');
+  if (sendBefore !== null && sendBefore <= Date.now()) throw new QuoteUnavailable('The Textile quote expired. Request a fresh quote.');
+  const reservation = randomUUID();
+  await db.query(`INSERT INTO wallet_intents (id, attempt_id, payer, step, nonce, start_block, target, data)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [reservation, attemptId, payer, call.step, nonce, block.toString(), call.target.toLowerCase(), call.data]);
+  return { reservation, sendBefore, request: {
+    from: payer, to: call.target, data: call.data, value: '0x0' as Hex, nonce: numberToHex(nonce), chainId: numberToHex(celo.id),
+  } };
 }
 
 export async function planWalletCall(
@@ -122,22 +144,10 @@ export async function planWalletCall(
       const plan = { step: call.step, quoteId, fee: formatEther(estimatedFee) };
       if (!expected) return { plan };
 
-      const block = await client.getBlockNumber({ cacheTime: 0 });
-      const [nonce, pending] = await Promise.all([
-        client.getTransactionCount({ address: job.payer, blockNumber: block }),
-        client.getTransactionCount({ address: job.payer, blockTag: 'pending' }),
-      ]);
-      if (nonce !== pending) throw new WorkspaceError('The payer wallet has another Celo transaction in progress. Wait for it to confirm.');
-      if (call.deadline !== undefined && call.deadline - Date.now() < quoteBuffer) {
-        throw new QuoteUnavailable('The Textile quote expired. Request a fresh quote.');
-      }
-      const reservation = randomUUID();
-      await db.query(`INSERT INTO wallet_intents (id, attempt_id, payer, step, nonce, start_block, target, data)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [reservation, job.id, job.payer, call.step, nonce, block.toString(), call.target.toLowerCase(), call.data]);
+      const sendBefore = call.deadline === undefined ? null : call.deadline - quoteBuffer;
+      const reservation = await reserveWalletTransaction(db, client, job.payer, call, job.id, sendBefore);
       if (call.step === 'swap') await db.query('UPDATE payment_attempts SET report_pending = true WHERE id = $1', [job.id]);
-      return { plan, reservation, sendBefore: call.deadline ? call.deadline - quoteBuffer : null, request: {
-        from: job.payer, to: call.target, data: call.data, value: '0x0', nonce: numberToHex(nonce), chainId: numberToHex(celo.id),
-      } };
+      return { plan, ...reservation };
     } catch (error) {
       if (!(error instanceof QuoteUnavailable)) throw error;
       await setState(db, job.id, 'paused', error.message);
@@ -168,14 +178,14 @@ export async function rejectWalletCall(id: string, reservation: string, client: 
   });
 }
 
-type ChainTransaction = Awaited<ReturnType<Chain['getTransaction']>>;
+export type ChainTransaction = Awaited<ReturnType<Chain['getTransaction']>>;
 
-function matchesIntent(tx: ChainTransaction, intent: WalletIntent) {
+export function matchesIntent(tx: ChainTransaction, intent: WalletIntent<WalletStep>) {
   return tx.to && isAddressEqual(tx.to, intent.target) && isAddressEqual(tx.from, intent.payer) &&
     tx.input.toLowerCase() === intent.data.toLowerCase() && tx.nonce === Number(intent.nonce) && tx.value === 0n;
 }
 
-async function transactionAtNonce(client: Chain, intent: WalletIntent, head: bigint) {
+export async function transactionAtNonce(client: Chain, intent: WalletIntent<WalletStep>, head: bigint) {
   let start = BigInt(intent.start_block);
   let end = head - confirmations + 1n;
   const used = async (blockNumber: bigint) => await client.getTransactionCount({ address: intent.payer, blockNumber }) > Number(intent.nonce);

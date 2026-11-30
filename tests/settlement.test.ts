@@ -4,15 +4,17 @@ import { test } from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
 import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
 import {
-  encodeAbiParameters, encodeEventTopics, encodeFunctionData, erc20Abi, keccak256, parseAbiParameters,
+  encodeAbiParameters, encodeEventTopics, encodeFunctionData, erc20Abi, keccak256, parseAbiParameters, toHex,
   TransactionNotFoundError, TransactionReceiptNotFoundError,
   type Address, type Hex, type TransactionReceipt,
 } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { celo } from 'viem/chains';
 import { approvalData } from '../lib/approval';
-import { hasTag, reactor, tokens } from '../lib/chain';
-import { latestPayment, pendingTransaction, pendingWalletIntent, pool, type Database, type WalletIntent } from '../lib/db';
+import { checkRegistration, prepareRegistration, publishedAgentId } from '../lib/agent-registration';
+import { hasTag, reactor, registry, tokens } from '../lib/chain';
+import { latestPayment, pendingTransaction, pendingWalletIntent, pool, type Database, type WalletIntent, type WalletStep } from '../lib/db';
+import { identityAbi, registeredAgentId, registrationCall } from '../lib/identity';
 import { processPayment, type Worker } from '../lib/settlement';
 import { planWalletCall, quoteForWallet, reconcileWalletCall, rejectWalletCall } from '../lib/wallet-settlement';
 import { storedQuote, textileOrderAbi, validateQuote } from '../lib/textile';
@@ -30,6 +32,8 @@ const amount = '50000000123';
 const cost = '34006800';
 const baseCost = 34_000_000n;
 const fee = 6_800n;
+const origin = 'https://settleng.example';
+const metadataUri = `${origin}/agent.json`;
 
 function fixture() {
   const deadline = Math.floor(Date.now() / 1000) + 55;
@@ -208,7 +212,7 @@ test('validates the calldata against the signed corridor and exact amount', () =
   assert.throws(() => validateQuote({ ...quote, quote: { ...quote.quote, spender: maker } }, invoice, payer.address, code), /settlement contract/);
 });
 
-test('requires approval again after revision and recovers browser-wallet swap and payout without their hashes', async () => {
+test('verifies registration and recovers browser-wallet swap and payout without saved hashes', async () => {
   const { sql, worker, chainState } = await context('40000000', 'wallet');
   const socket = new PGLiteSocketServer({ db: sql, port: 0 });
   await socket.start();
@@ -222,6 +226,12 @@ test('requires approval again after revision and recovers browser-wallet swap an
   }>();
   const client = {
     ...worker.client,
+    call: async ({ to }: { to: Address }) => to === registry ? { data: toHex(42n, { size: 32 }) } : {},
+    readContract: async (call: Parameters<Worker['client']['readContract']>[0]) => {
+      if (call.functionName === 'ownerOf') return payer.address;
+      if (call.functionName === 'tokenURI') return metadataUri;
+      return worker.client.readContract(call);
+    },
     getChainId: async () => celo.id,
     getBlockNumber: async () => head,
     estimateGas: async () => 100_000n,
@@ -231,7 +241,7 @@ test('requires approval again after revision and recovers browser-wallet swap an
     getTransactionCount: async ({ blockNumber }: { blockNumber?: bigint }) =>
       [...mined.keys()].filter((block) => blockNumber === undefined || block <= blockNumber).length,
   } as unknown as Worker['client'];
-  function confirm(intent: WalletIntent, logs: ReturnType<typeof transfer>[]) {
+  function confirm(intent: WalletIntent<WalletStep>, logs: (ReturnType<typeof transfer> | ReturnType<typeof registrationLog>)[]) {
     const hash = keccak256(`0x0${intent.nonce}`);
     const blockNumber = ++head;
     mined.set(blockNumber, {
@@ -266,6 +276,21 @@ test('requires approval again after revision and recovers browser-wallet swap an
     const current = (await readInvoice('1')).payment!;
     assert.equal(current.quoteCost, cost);
     assert.equal(current.execution, 'wallet');
+
+    const payerAddress = payer.address.toLowerCase() as Address;
+    const registration = await prepareRegistration(payerAddress, origin, true, client);
+    assert.ok('request' in registration && registration.request && hasTag(registration.request.data, code));
+    assert.equal(registration.fee, '0.0001');
+    await assert.rejects(planWalletCall('1', undefined, client), /pending agent registration/);
+    const { rows: [agentIntent] } = await db.query<WalletIntent<'register'>>("SELECT * FROM wallet_intents WHERE step = 'register'");
+    const registrationHash = confirm(agentIntent, [registrationLog()]);
+    assert.equal((await checkRegistration(payerAddress, origin, undefined, client)).status, 'pending');
+    head++;
+    assert.deepEqual(await checkRegistration(payerAddress, origin, undefined, client), {
+      status: 'registered', hash: registrationHash, agentId: '42',
+    });
+    assert.equal(await publishedAgentId(payerAddress), '42');
+    await assert.rejects(prepareRegistration(payerAddress, origin, true, client), /already has a verified registration/);
     await db.query("UPDATE payment_attempts SET quote = jsonb_set(quote, '{quote,expiresAt}', to_jsonb($2::text)) WHERE id = $1",
       [current.id, new Date(Date.now() - 1_000).toISOString()]);
     await assert.rejects(planWalletCall('1', undefined, client), /expired/);
@@ -278,6 +303,7 @@ test('requires approval again after revision and recovers browser-wallet swap an
     assert.equal(allowance.step, 'approve');
     assert.equal(allowance.fee, '0.0001');
     const attempt = await planWalletCall('1', allowance, client);
+    assert.ok('reservation' in attempt);
     const staged = await pendingWalletIntent(db, current.id);
     assert.equal(staged.id, attempt.reservation);
     assert.ok(hasTag(staged.data, code));
@@ -315,4 +341,21 @@ test('requires approval again after revision and recovers browser-wallet swap an
     await socket.stop();
     await sql.close();
   }
+});
+
+function registrationLog() {
+  return {
+    address: registry,
+    topics: encodeEventTopics({ abi: identityAbi, eventName: 'Registered', args: { owner: payer.address, agentId: 42n } }),
+    data: encodeAbiParameters(parseAbiParameters('string'), [metadataUri]),
+  };
+}
+
+test('checks registry ownership, metadata URI and exact Loops-tagged calldata in a registration receipt', () => {
+  const receipt = { from: payer.address, status: 'success', logs: [registrationLog()] } as unknown as TransactionReceipt;
+  const tx = { from: payer.address, to: registry, value: 0n, input: registrationCall(metadataUri, code) } as unknown as Parameters<typeof registeredAgentId>[0];
+  assert.equal(registeredAgentId(tx, receipt, payer.address, metadataUri, code), 42n);
+  assert.equal(registeredAgentId(tx, receipt, payer.address, 'https://another.example/agent.json', code), undefined);
+  assert.equal(registeredAgentId(tx, receipt, payer.address, metadataUri, 'different_tag'), undefined);
+  assert.equal(registeredAgentId(tx, receipt, approver.address, metadataUri, code), undefined);
 });

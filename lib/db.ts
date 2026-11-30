@@ -22,9 +22,11 @@ export type TransactionRow = {
   hash: Hex; attempt_id: string; step: Step; nonce: string; target: Address; data: Hex;
   raw: Hex | null; send_before: Date | null; broadcast_at: Date | null; result: 'confirmed' | 'reverted' | 'expired' | null;
 };
-export type WalletIntent = {
-  id: string; attempt_id: string; payer: Address; step: Step; nonce: string; start_block: string;
+export type WalletStep = Step | 'register';
+export type WalletIntent<T extends WalletStep = Step> = {
+  id: string; attempt_id: string | null; payer: Address; step: T; nonce: string; start_block: string;
   target: Address; data: Hex; hash: Hex | null; result: 'confirmed' | 'reverted' | 'rejected' | 'review' | null;
+  agent_id: string | null;
 };
 
 const globalDb = globalThis as typeof globalThis & { settleNgPool?: Pool };

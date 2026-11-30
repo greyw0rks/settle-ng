@@ -10,7 +10,8 @@ import { toHex, type Address, type Hex } from 'viem';
 import { approvalData } from '../../lib/approval';
 import { formatAmount, parseAmount } from '../../lib/amount';
 import { textileProofData } from '../../lib/textile-proof';
-import { connectWallet, signWalletData, walletErrorCode } from '../browser-wallet';
+import { connectWallet, sendWalletTransaction, signWalletData, type WalletRequest } from '../browser-wallet';
+import { AgentIdentity } from './agent-identity';
 import { invoiceFields, InvoiceFields } from '../invoice-fields';
 import { LoadingIndicator, LoadingSummary } from '../loading-indicator';
 
@@ -21,10 +22,6 @@ type Invoice = {
 type Execution = 'wallet' | 'worker';
 type WalletStep = 'reset' | 'approve' | 'swap' | 'payout';
 type WalletPlan = { step: WalletStep; quoteId: string | null; fee: string };
-type WalletRequest = {
-  reservation: string; sendBefore: number | null;
-  request: { from: Address; to: Address; data: Hex; value: Hex; nonce: Hex; chainId: Hex };
-};
 type Payment = {
   status: 'queued' | 'quoted' | 'swapped' | 'paused' | 'paid' | 'review';
   execution: Execution; walletPending: boolean;
@@ -353,28 +350,11 @@ export function Workspace() {
       setWalletPlan(undefined);
       try {
         const wallet = await connectWallet(listing.payer);
-        const { reservation, request, sendBefore } = await api<WalletRequest>('wallet-reserve', {
+        const staged = await api<WalletRequest>('wallet-reserve', {
           id, step: walletPlan.step, quoteId: walletPlan.quoteId,
         });
-        if (sendBefore && sendBefore <= Date.now()) {
-          await api('wallet-reject', { id, reservation });
-          throw new Error('The quote expired before the wallet opened. Request a fresh one.');
-        }
-        if (await wallet.request({ method: 'eth_chainId' }) !== request.chainId) {
-          await api('wallet-reject', { id, reservation });
-          throw new Error('Switch the payer wallet back to Celo mainnet.');
-        }
-        let hash;
-        try {
-          hash = await wallet.request({ method: 'eth_sendTransaction', params: [request] });
-        } catch (error) {
-          if (walletErrorCode(error) === 4001) {
-            await api('wallet-reject', { id, reservation });
-            throw new Error('The wallet declined the transaction.');
-          }
-          throw new Error('The wallet did not confirm the broadcast. Check its activity while SettleNG reconciles the reserved nonce.');
-        }
-        if (typeof hash === 'string' && /^0x[\da-f]{64}$/i.test(hash)) await api('wallet-hash', { id, reservation, hash });
+        const hash = await sendWalletTransaction(wallet, staged, () => api('wallet-reject', { id, reservation: staged.reservation }));
+        await api('wallet-hash', { id, reservation: staged.reservation, hash });
         setPanel(undefined);
       } finally {
         await refreshInvoice(id);
@@ -501,7 +481,8 @@ export function Workspace() {
               {listing.invoices.length === 0 && <li className="workspace-message">No invoices yet.</li>}
             </ul>
           </>}
-          {listing && view === 'Agent settings' && <section className="settings-details">
+          {listing && view === 'Agent settings' && <div className="agent-settings">
+          <section className="settings-details">
             <h2>Agency wallet</h2>
             <dl className="details">
               <div className="address-detail"><dt>Celo settlement wallet</dt><dd>{listing.payer}</dd></div>
@@ -509,7 +490,9 @@ export function Workspace() {
               <div><dt>Signing</dt><dd>{listing.execution === 'wallet' ? 'Payer’s browser wallet' : 'Payer-side worker'}</dd></div>
             </dl>
             <button className="button outline" onClick={logout} disabled={busy}><LogOut aria-hidden="true" />Lock workspace</button>
-          </section>}
+          </section>
+          <AgentIdentity payer={listing.payer} api={api} />
+          </div>}
         </div>
 
         <aside className="sidebar" aria-label="Payment activity and permissions">

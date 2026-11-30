@@ -355,6 +355,9 @@ h1 { font-size: calc(45 * var(--u)); line-height: 1.1; font-weight: 780; letter-
 .row-amount { text-align: right; overflow-wrap: anywhere; }
 .settings-details { max-width: 620px; padding: 24px; border: 1px solid var(--line); border-radius: 24px; background: #fff; }
 .settings-details h2 { margin-bottom: 16px; font-size: 1.5rem; letter-spacing: -.03em; }
+.agent-settings { display: grid; gap: 16px; }
+.registration-check { display: grid; gap: 10px; margin-block: 14px; }
+.registration-check .button { justify-self: start; }
 .invoice-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 16px; }
 .receipt-page { max-width: 800px; }
 .receipt-page .brand::after { content: none; }

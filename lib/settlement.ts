@@ -249,7 +249,7 @@ async function advance(db: Database, job: PaymentRow, worker: Worker) {
 
 export async function processPayment(db: Database, worker: Worker) {
   const payer = worker.account.address.toLowerCase();
-  const wallet = await db.query('SELECT 1 FROM wallet_intents WHERE payer = $1 AND (result IS NULL OR result = $2) LIMIT 1', [payer, 'review']);
+  const wallet = await db.query("SELECT 1 FROM wallet_intents WHERE payer = $1 AND (result IS NULL OR (result = 'review' AND attempt_id IS NOT NULL)) LIMIT 1", [payer]);
   if (wallet.rowCount) return false;
   const walletPayout = await db.query(`${paymentSelect}
     WHERE a.payer = $1 AND p.execution = 'wallet' AND (p.status = 'review' OR (p.swap_hash IS NOT NULL AND p.status <> 'paid')) LIMIT 1`, [payer]);

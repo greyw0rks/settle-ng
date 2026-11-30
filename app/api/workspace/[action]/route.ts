@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z, ZodError } from 'zod';
+import { agentSettings, checkRegistration, noteRegistrationHash, prepareRegistration, rejectRegistration } from '../../../../lib/agent-registration';
 import { approvalParams, invoiceId } from '../../../../lib/approval';
 import { settlementMode, webConfig } from '../../../../lib/config';
 import { invoiceSelect, pool, type InvoiceRow } from '../../../../lib/db';
@@ -31,6 +32,7 @@ export async function GET(request: NextRequest, { params }: Context) {
   try {
     const { payer, approver, workspaceId, origin, accessKey } = requireSession(request);
     const { action } = await params;
+    if (action === 'agent') return json(await agentSettings(payer, origin));
     if (action === 'invoices') {
       const { rows } = await pool().query<InvoiceRow>(`${invoiceSelect} ORDER BY id DESC`);
       return json({ invoices: rows, payer, approver, workspaceId, execution: settlementMode(), intakeUrl: `${origin}/submit/${intakeToken(accessKey)}` });
@@ -71,6 +73,18 @@ export async function POST(request: NextRequest, { params }: Context) {
     }
     requireSession(request);
     const body = await request.json();
+    if (action === 'agent-plan' || action === 'agent-reserve') {
+      return json(await prepareRegistration(config.payer, config.origin, action === 'agent-reserve'));
+    }
+    if (action === 'agent-hash') {
+      await noteRegistrationHash(config.payer, z.uuid().parse(body.reservation), walletHash.parse(body.hash));
+      return json({ ok: true });
+    }
+    if (action === 'agent-reject') {
+      await rejectRegistration(config.payer, z.uuid().parse(body.reservation));
+      return json({ ok: true });
+    }
+    if (action === 'agent-check') return json(await checkRegistration(config.payer, config.origin, walletHash.optional().parse(body.hash)));
     if (action === 'create') return json(await createInvoice(newInvoice.parse(body)), 201);
     const id = invoiceId.parse(body.id);
     if (action === 'preview') return json(await previewQuote((await invoiceById(id)).amount));

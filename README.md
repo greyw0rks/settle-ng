@@ -41,7 +41,16 @@ node --env-file="$HOME/.config/settleng/worker.env" --import tsx scripts/worker.
 
 The worker checks the firm quote against the signed cap, stages tagged transactions before sending them, and reconciles them by hash on restart. A paused payment can be retried from the website. If the swap already confirmed, retry resumes at payout. Stop the worker before starting a browser-wallet payment with the same payer.
 
-## Verify and register
+## Register the Celo agent and run the pilot
+
+1. Unlock **Agent settings** to check the payer’s Celo USD₮ balance, CELO gas balance, and Loops attribution tag.
+2. Choose **Review registration** and sign in the listed payer’s wallet. SettleNG simulates the tagged ERC-8004 transaction, waits for two confirmations, then publishes the verified agent ID at `/agent.json`. If you already signed the registration separately, paste its hash under **Check on Celo**.
+3. Share the intake link with an independent contractor and use their genuine invoice. Fund the payer wallet with Celo USD₮ for the conversion and CELO for gas. Follow the four payment steps above.
+4. From the paid receipt, collect the verified Textile swap and contractor payout hashes. Paste the relevant hashes in the [Loops Celo checklist](https://www.loops.house/agents-open-for-business/playground/submit) and check the ERC-8004 identity.
+
+The [Agents Open for Business entry](https://www.loops.house/agents-open-for-business/playground/submit) supplied `celo_a3c6fa45e214` and the agent wallet `0xc61bbc0cf5694ef410a578a9833f77c173790450`. The environment templates contain both public values. Every transaction SettleNG prepares for Celo carries the entry’s tag, including registration, allowance changes, the swap, and the payout.
+
+## Verify locally
 
 ```sh
 npm test
@@ -52,16 +61,14 @@ npm run quote -- 50000
 
 The tests use a local database and transaction fixtures. The quote command fetches an unsigned indicative mainnet price. Gas is separate from the USD₮ cap.
 
-The [Agents Open for Business entry](https://www.loops.house/agents-open-for-business/playground/submit) supplied `celo_a3c6fa45e214` and the agent wallet `0xc61bbc0cf5694ef410a578a9833f77c173790450`. The environment templates contain both public values. Use that wallet for the tagged Stablecoin Corridors conversion and payout.
-
-Serve [`public/agent.json`](public/agent.json) at the website’s HTTPS `/agent.json` URL. Generate the tagged Identity Registry transaction payload, then submit it from the configured payer wallet using a signer that preserves the calldata.
+To prepare or verify a registration from the terminal, use the hosted HTTPS metadata URL and the same wallet and tag as the workspace.
 
 ```sh
 node --env-file="$HOME/.config/settleng/worker.env" --import tsx scripts/register.ts https://your-domain.example/agent.json
-node --env-file="$HOME/.config/settleng/worker.env" --import tsx scripts/register.ts --verify 0xREGISTRATION_HASH
+node --env-file="$HOME/.config/settleng/worker.env" --import tsx scripts/register.ts --verify 0xREGISTRATION_HASH https://your-domain.example/agent.json
 ```
 
-Add the returned agent ID and Celo registry to the `registrations` array in the published metadata. Record the agent ID, registration hash, and confirmed swap and payout for a real invoice from a contractor who meets the event’s independence criteria. Confirm attribution in Loops. [Textile RFQ documentation](https://docs.textilecredit.com/api/v2/rfq) · [Celo ERC-8004 documentation](https://docs.celo.org/build/agents/8004)
+Check the hash in Agent settings to include the verified registration in the live metadata. [Textile RFQ documentation](https://fx-docs.textilecredit.com/api/v2/rfq.html) · [Celo ERC-8004 documentation](https://docs.celo.org/build/agents/8004)
 
 The agency approval in this release is checked by the payer-side worker. Altana’s onchain session limits and revocation are a separate track integration.
 

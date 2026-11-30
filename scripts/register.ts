@@ -1,15 +1,11 @@
-import { encodeFunctionData, isAddressEqual, parseAbi, parseEventLogs, type Hex } from 'viem';
+import { isAddressEqual, type Hex } from 'viem';
 import { celo } from 'viem/chains';
-import { celoClient, getAttributionCode, hasTag, registry, tagged } from '../lib/chain';
+import { celoClient, getAttributionCode, registry } from '../lib/chain';
 import { payerAddress } from '../lib/config';
-
-const abi = parseAbi([
-  'function register(string agentURI) returns (uint256 agentId)',
-  'event Registered(uint256 indexed agentId, string agentURI, address indexed owner)',
-]);
+import { agentRegistry, identityAbi, registeredAgentId, registrationCall } from '../lib/identity';
 
 async function main() {
-  const [target, argument] = process.argv.slice(2);
+  const [target, argument, metadataUri] = process.argv.slice(2);
   const code = getAttributionCode();
   if (target === '--verify' && argument && /^0x[\da-f]{64}$/i.test(argument)) {
     const hash = argument as Hex;
@@ -17,17 +13,13 @@ async function main() {
     const client = celoClient();
     if (await client.getChainId() !== celo.id) throw new Error('The RPC must be Celo mainnet.');
     const [receipt, tx] = await Promise.all([client.getTransactionReceipt({ hash }), client.getTransaction({ hash })]);
-    if (receipt.status !== 'success' || !tx.to || !isAddressEqual(tx.to, registry) || !hasTag(tx.input, code)) {
-      throw new Error('This is not a successful tagged registration in the Celo Identity Registry.');
-    }
-    const [event] = parseEventLogs({ abi, eventName: 'Registered', logs: receipt.logs.filter((log) => isAddressEqual(log.address, registry)) });
-    if (!event) throw new Error('The Registered event is missing.');
-    if (!isAddressEqual(tx.from, payer) || !isAddressEqual(event.args.owner, payer)) {
-      throw new Error('The registry transaction must come from the configured payer wallet.');
-    }
+    const uri = metadataUri ?? `${process.env.WORKSPACE_ORIGIN || 'https://settle-ng-eta.vercel.app'}/agent.json`;
+    const agentId = registeredAgentId(tx, receipt, payer, uri, code);
+    if (agentId === undefined) throw new Error('This receipt does not confirm the tagged SettleNG registration from the payer wallet.');
+    const owner = await client.readContract({ address: registry, abi: identityAbi, functionName: 'ownerOf', args: [agentId] });
+    if (!isAddressEqual(owner, payer)) throw new Error('The payer wallet no longer owns this agent.');
     console.log(JSON.stringify({
-      chainId: celo.id, agentRegistry: `eip155:${celo.id}:${registry}`, agentId: event.args.agentId.toString(),
-      uri: event.args.agentURI, owner: event.args.owner, hash,
+      chainId: celo.id, agentRegistry, agentId: agentId.toString(), uri, owner, hash,
     }, null, 2));
     return;
   }
@@ -37,7 +29,7 @@ async function main() {
   if (metadata?.type !== 'https://eips.ethereum.org/EIPS/eip-8004#registration-v1' || metadata.name !== 'SettleNG') {
     throw new Error('The public URL did not return SettleNG’s ERC-8004 metadata.');
   }
-  const data = tagged(encodeFunctionData({ abi, functionName: 'register', args: [target] }), code);
+  const data = registrationCall(target, code);
   console.log(JSON.stringify({ chainId: celo.id, to: registry, value: '0', data }, null, 2));
 }
 

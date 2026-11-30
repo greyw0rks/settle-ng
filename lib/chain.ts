@@ -7,7 +7,7 @@ export const tokens = {
   cngn: '0xF6829D7393dAe24509eb1E52eE8e572e2E271a4f',
 } as const;
 export const reactor = '0xa9AA0a64769cBed4d3B1Ceb4Df01CdE915C235b3';
-export const registry = '0x8004A169FB4a3325136EB29fA0ceB6D2e539a432';
+export const registry = '0x8004A169FB4a3325136EB29fA0ceB6D2e539a432' as const;
 export const explorer = 'https://celoscan.io';
 
 export function getAttributionCode() {

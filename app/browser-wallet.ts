@@ -5,7 +5,12 @@ import type { textileProofData } from '../lib/textile-proof';
 
 type Provider = { request: (request: { method: string; params?: unknown[] }) => Promise<unknown> };
 
-export function walletErrorCode(error: unknown) {
+export type WalletRequest = {
+  reservation: string; sendBefore: number | null;
+  request: { from: Address; to: Address; data: Hex; value: Hex; nonce: Hex; chainId: Hex };
+};
+
+function walletErrorCode(error: unknown) {
   return error && typeof error === 'object' && 'code' in error ? error.code : undefined;
 }
 
@@ -28,6 +33,30 @@ export async function connectWallet(expected: Address) {
     }
   }
   return wallet;
+}
+
+export async function sendWalletTransaction(wallet: Provider, staged: WalletRequest, reject: () => Promise<unknown>) {
+  if (await wallet.request({ method: 'eth_chainId' }) !== staged.request.chainId) {
+    await reject();
+    throw new Error('Switch the payer wallet back to Celo mainnet.');
+  }
+  if (staged.sendBefore !== null && staged.sendBefore <= Date.now()) {
+    await reject();
+    throw new Error('The quote expired before the wallet opened. Request a fresh one.');
+  }
+  let hash;
+  try {
+    hash = await wallet.request({ method: 'eth_sendTransaction', params: [staged.request] });
+  } catch (error) {
+    if (walletErrorCode(error) === 4001) {
+      await reject();
+      throw new Error('The wallet declined the transaction.');
+    }
+  }
+  if (typeof hash !== 'string' || !/^0x[\da-f]{64}$/i.test(hash)) {
+    throw new Error('The wallet did not confirm the broadcast. Check its activity while SettleNG reconciles the reserved nonce.');
+  }
+  return hash;
 }
 
 export async function signWalletData(

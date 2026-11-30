@@ -82,3 +82,14 @@ CREATE TABLE IF NOT EXISTS wallet_intents (
 
 CREATE UNIQUE INDEX IF NOT EXISTS wallet_payer_in_flight ON wallet_intents (payer) WHERE result IS NULL;
 CREATE INDEX IF NOT EXISTS wallet_attempt_lookup ON wallet_intents (attempt_id) WHERE result IS NULL;
+
+ALTER TABLE wallet_intents ALTER COLUMN attempt_id DROP NOT NULL;
+ALTER TABLE wallet_intents ADD COLUMN IF NOT EXISTS agent_id numeric(78,0) CHECK (agent_id >= 0);
+ALTER TABLE wallet_intents DROP CONSTRAINT IF EXISTS wallet_intents_step_check;
+ALTER TABLE wallet_intents ADD CONSTRAINT wallet_intents_step_check CHECK (
+  (step IN ('reset', 'approve', 'swap', 'payout') AND attempt_id IS NOT NULL AND agent_id IS NULL)
+  OR (step = 'register' AND attempt_id IS NULL AND (result IS DISTINCT FROM 'confirmed' OR agent_id IS NOT NULL))
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS wallet_registered_agent ON wallet_intents (payer)
+  WHERE step = 'register' AND result = 'confirmed';
