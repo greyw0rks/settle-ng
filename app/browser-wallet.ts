@@ -10,33 +10,84 @@ export type WalletRequest = {
   request: { from: Address; to: Address; data: Hex; value: Hex; nonce: Hex; chainId: Hex };
 };
 
-function walletErrorCode(error: unknown) {
-  return error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+function walletErrorCode(error: unknown, includeOriginal = false) {
+  if (!error || typeof error !== 'object') return;
+  const cause = error as { code?: unknown; data?: { originalError?: { code?: unknown } } };
+  const code = includeOriginal ? cause.data?.originalError?.code ?? cause.code : cause.code;
+  return typeof code === 'number' || typeof code === 'string' ? Number(code) : undefined;
+}
+
+function walletErrorMessage(error: unknown) {
+  if (error && typeof error === 'object' && 'message' in error && typeof error.message === 'string') {
+    return error.message.trim().slice(0, 200);
+  }
+  return typeof error === 'string' ? error.trim().slice(0, 200) : '';
+}
+
+function walletFailure(error: unknown, fallback: string): Error {
+  switch (walletErrorCode(error, true)) {
+    case 4001:
+      return new Error('The wallet request was declined. Try again and approve it in your wallet.');
+    case -32002:
+      return new Error('A wallet request is already pending. Open your wallet to approve or dismiss it, then try again.');
+    case 4100:
+      return new Error('Connect the listed payer account to SettleNG in your wallet, then try again.');
+    case 4900:
+    case 4901:
+      return new Error('Unlock or reconnect your wallet, select Celo mainnet, and try again.');
+  }
+  const message = walletErrorMessage(error);
+  return new Error(message ? `${fallback} ${message}` : fallback);
+}
+
+async function requestWallet(wallet: Provider, request: Parameters<Provider['request']>[0], fallback: string) {
+  try {
+    return await wallet.request(request);
+  } catch (error) {
+    throw walletFailure(error, fallback);
+  }
+}
+
+async function walletChainId(wallet: Provider) {
+  const chainId = await wallet.request({ method: 'eth_chainId' });
+  return typeof chainId === 'string' ? chainId.toLowerCase() : chainId;
 }
 
 export async function connectWallet(expected: Address) {
   const wallet = (window as Window & { ethereum?: Provider }).ethereum;
   if (!wallet) throw new Error('Open SettleNG in a browser with an Ethereum wallet extension.');
-  const addresses = await wallet.request({ method: 'eth_requestAccounts' }) as string[];
-  if (addresses[0]?.toLowerCase() !== expected) throw new Error(`Select the configured wallet ${expected} and try again.`);
+  const addresses = await requestWallet(wallet, { method: 'eth_requestAccounts' }, 'Could not connect your wallet.');
+  const selected = Array.isArray(addresses) && addresses[0];
+  if (typeof selected !== 'string' || selected.toLowerCase() !== expected.toLowerCase()) {
+    throw new Error(`Select the configured wallet ${expected} and try again.`);
+  }
   const chainId = numberToHex(celo.id);
-  if (await wallet.request({ method: 'eth_chainId' }) !== chainId) {
+  const readChain = () => walletChainId(wallet).catch((error) => {
+    throw walletFailure(error, 'Could not read the active network in your wallet.');
+  });
+  if (await readChain() !== chainId) {
+    const switchChain = { method: 'wallet_switchEthereumChain', params: [{ chainId }] };
     try {
-      await wallet.request({ method: 'wallet_switchEthereumChain', params: [{ chainId }] });
+      await wallet.request(switchChain);
     } catch (error) {
-      if (walletErrorCode(error) !== 4902) throw new Error('Switch your wallet to Celo mainnet and try again.');
-      await wallet.request({ method: 'wallet_addEthereumChain', params: [{
+      if (walletErrorCode(error, true) !== 4902) throw walletFailure(error, 'Switch your wallet to Celo mainnet and try again.');
+      await requestWallet(wallet, { method: 'wallet_addEthereumChain', params: [{
         chainId, chainName: celo.name, nativeCurrency: celo.nativeCurrency,
         rpcUrls: celo.rpcUrls.default.http, blockExplorerUrls: [celo.blockExplorers.default.url],
-      }] });
-      await wallet.request({ method: 'wallet_switchEthereumChain', params: [{ chainId }] });
+      }] }, 'Add Celo mainnet in your wallet and try again.');
+      if (await readChain() !== chainId) await requestWallet(wallet, switchChain, 'Switch your wallet to Celo mainnet and try again.');
     }
+    if (await readChain() !== chainId) throw new Error('Select Celo mainnet in your wallet and try again.');
   }
   return wallet;
 }
 
 export async function sendWalletTransaction(wallet: Provider, staged: WalletRequest, reject: () => Promise<unknown>) {
-  if (await wallet.request({ method: 'eth_chainId' }) !== staged.request.chainId) {
+  const chainId = await walletChainId(wallet).catch(async (error) => {
+    await reject();
+    throw walletFailure(error, 'Could not read the active network in your wallet.');
+  });
+  if (chainId !== staged.request.chainId) {
     await reject();
     throw new Error('Switch the payer wallet back to Celo mainnet.');
   }
@@ -50,8 +101,10 @@ export async function sendWalletTransaction(wallet: Provider, staged: WalletRequ
   } catch (error) {
     if (walletErrorCode(error) === 4001) {
       await reject();
-      throw new Error('The wallet declined the transaction.');
+      throw walletFailure(error, 'The wallet declined the transaction.');
     }
+    const message = walletErrorMessage(error);
+    throw new Error(`Check your wallet activity while SettleNG reconciles the reserved nonce.${message ? ` ${message}` : ''}`);
   }
   if (typeof hash !== 'string' || !/^0x[\da-f]{64}$/i.test(hash)) {
     throw new Error('The wallet did not confirm the broadcast. Check its activity while SettleNG reconciles the reserved nonce.');
@@ -65,5 +118,5 @@ export async function signWalletData(
   const typed = JSON.stringify({
     ...data, types: { ...data.types, EIP712Domain: getTypesForEIP712Domain({ domain: data.domain }) },
   }, (_key, value: unknown) => typeof value === 'bigint' ? value.toString() : value);
-  return await wallet.request({ method: 'eth_signTypedData_v4', params: [account, typed] }) as Hex;
+  return await requestWallet(wallet, { method: 'eth_signTypedData_v4', params: [account, typed] }, 'Could not sign with your wallet.') as Hex;
 }

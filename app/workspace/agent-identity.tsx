@@ -71,9 +71,9 @@ export function AgentIdentity({ payer, api }: { payer: Address; api: <T>(action:
 
   function sign() {
     void perform('Waiting for your wallet…', async () => {
-      setFee(undefined);
       const wallet = await connectWallet(payer);
       const staged = await api<WalletRequest>('agent-reserve', {});
+      setFee(undefined);
       try {
         const hash = await sendWalletTransaction(wallet, staged, () => api('agent-reject', { reservation: staged.reservation }));
         await api('agent-hash', { reservation: staged.reservation, hash });
@@ -104,7 +104,7 @@ export function AgentIdentity({ payer, api }: { payer: Address; api: <T>(action:
         <div><dt>ERC-8004 identity</dt><dd role="status">{label[settings.status]}{settings.agentId !== null && ` · #${settings.agentId}`}</dd></div>
         {fee && <div><dt>Estimated registration fee</dt><dd>{fee} CELO</dd></div>}
       </dl>
-      {settings.usdt === '0' && <p className="dialog-note">Fund the payer wallet with Celo USD₮ before settling an invoice.</p>}
+      {settings.usdt === '0' && <p className="dialog-note">Registration uses CELO for gas. Add Celo USD₮ when you’re ready to pay an invoice.</p>}
       <div className="dialog-actions">
         <a className="explorer-link" href={settings.metadata} target="_blank" rel="noreferrer">View agent metadata</a>
         {settings.hash && <a className="explorer-link" href={`https://celoscan.io/tx/${settings.hash}`} target="_blank" rel="noreferrer">View registration transaction</a>}
