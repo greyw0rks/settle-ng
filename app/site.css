@@ -319,6 +319,10 @@
 
 .site-footer .site-brand { font-size: 1.35rem; }
 .site-inner { display: flex; flex-direction: column; }
+.demo-page { max-width: 1000px; flex: 1; padding-block: clamp(32px, 6vw, 70px); }
+.demo-page h1 { margin: 0 0 10px; font-size: clamp(2.2rem, 5vw, 4rem); }
+.demo-page p { margin: 0 0 24px; }
+.demo-page video { display: block; width: 100%; aspect-ratio: 16 / 9; margin-bottom: 24px; border-radius: 16px; background: #082018; }
 .site-inner-main { display: grid; flex: 1; align-content: center; padding-block: clamp(42px, 7vw, 106px); }
 .site-form-panel {
   display: grid;

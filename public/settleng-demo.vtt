@@ -1,0 +1,19 @@
+WEBVTT
+
+00:00:00.000 --> 00:00:06.630
+SettleNG lets agencies pay Nigerian contractors the exact amount they invoice, using the Tether they already hold.
+
+00:00:06.750 --> 00:00:13.713
+The contractor opens a private link and enters their invoice amount and Celo wallet. Here is a sample builder challenge invoice.
+
+00:00:13.833 --> 00:00:20.505
+The agency reviews the amount and recipient, then signs a maximum Tether spend and an expiry for this invoice.
+
+00:00:20.625 --> 00:00:29.297
+SettleNG checks an exact output Textile FX quote against the approved cap. The payer signs the tagged swap and payout.
+
+00:00:29.417 --> 00:00:38.588
+The contractor follows payment on a private tracking page. Once the exact transfer confirms, SettleNG verifies it and issues a receipt.
+
+00:00:38.708 --> 00:00:46.755
+SettleNG is registered on Celo mainnet. The verified ERC-8004 agent ID is 10185.
