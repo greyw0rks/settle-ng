@@ -93,3 +93,16 @@ ALTER TABLE wallet_intents ADD CONSTRAINT wallet_intents_step_check CHECK (
 
 CREATE UNIQUE INDEX IF NOT EXISTS wallet_registered_agent ON wallet_intents (payer)
   WHERE step = 'register' AND result = 'confirmed';
+
+CREATE TABLE IF NOT EXISTS access_requests (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  agency text NOT NULL CHECK (length(agency) BETWEEN 1 AND 120),
+  contact text NOT NULL CHECK (length(contact) BETWEEN 1 AND 100),
+  email text NOT NULL CHECK (length(email) BETWEEN 1 AND 254 AND email = lower(email)),
+  payer text CHECK (payer ~ '^0x[0-9a-f]{40}$'),
+  source_hash text NOT NULL CHECK (source_hash ~ '^[0-9a-f]{64}$'),
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+
+CREATE INDEX IF NOT EXISTS access_request_email_lookup ON access_requests (email, id DESC);
+CREATE INDEX IF NOT EXISTS access_request_source_window ON access_requests (source_hash, created_at);

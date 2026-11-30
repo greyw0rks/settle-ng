@@ -526,6 +526,7 @@ export function Workspace() {
           {offline && <p className="dialog-note">Ask the workspace operator to check the setup.</p>}
           <ErrorMessage message={error} />
           <button className="button primary" disabled={busy}>Unlock workspace</button>
+          <p className="dialog-note">Need an agency workspace? <Link href="/request-access">Request access</Link>.</p>
         </form>}
         {panel === 'invoice' && <form onSubmit={create} aria-busy={busy}>
           <InvoiceFields readOnly={busy} />

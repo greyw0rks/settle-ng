@@ -51,6 +51,19 @@ Open [localhost:3000](http://localhost:3000) for the public homepage. **Open wor
 
 For hosting, run the migration against the hosted database before deploying and configure the same website variables on a Node.js host. Build with `npm run build` and serve with `npm start` on a self-hosted server. Use a dedicated payer wallet so unrelated transactions cannot take its next nonce.
 
+## Agency workspace requests
+
+The homepage’s **Request access** form collects the agency name, contact name, work email, and optional public Celo payer address. Agencies can submit corrected details with the same work email. SettleNG keeps the request history and limits new submissions in a rolling hour using the trusted Vercel client IP or a shared limit on other hosts.
+
+With `DATABASE_URL` set or available in `.env.local`, review the latest request for each of up to 50 contacts. Pass an email to see that contact’s full submission history.
+
+```sh
+npm run access-requests
+npm run access-requests -- finance@example.com
+```
+
+Confirm the payer address with the agency by email before provisioning. Set up a dedicated database and deployment for the agency and share its workspace URL and access key privately. Existing agencies can use **Open workspace** or **Already have access?** to reach the unlock screen.
+
 ## Optional payer-side worker
 
 Set `SETTLEMENT_MODE=worker` on the website to queue newly approved invoices for the worker. On the payer’s machine, copy `.env.worker.example` to a private file outside the repo. Use the same database, workspace ID, payer and approver addresses as the website. Set `PAYER_PRIVATE_KEY` for the dedicated settlement wallet, `CELO_ATTRIBUTION_CODE` from Loops, and optionally `CELO_RPC_URL`. Keep the key on the payer’s machine. The wallet pays in USD₮ and uses CELO for gas.

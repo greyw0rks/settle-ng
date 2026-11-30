@@ -8,6 +8,7 @@
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "db:migrate": "node --import tsx scripts/migrate.ts",
+    "access-requests": "node --env-file-if-exists=.env.local --import tsx scripts/access-requests.ts",
     "worker": "node --import tsx scripts/worker.ts",
     "quote": "node --import tsx scripts/preview.ts",
     "register": "node --import tsx scripts/register.ts",

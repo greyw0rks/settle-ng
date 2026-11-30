@@ -49,7 +49,7 @@ export default function Home() {
           <h1 id="home-title">Pay in USD₮.<br /><span>Settle in cNGN.</span></h1>
           <p>Pay Nigerian contractors the exact amount they invoice. Approve a USD₮ limit and share a receipt after payment.</p>
           <div className="hero-actions">
-            <Link href="/workspace" className="site-button site-button-primary">Open workspace<ArrowUpRight aria-hidden="true" size={19} /></Link>
+            <Link href="/request-access" className="site-button site-button-primary">Request access<ArrowUpRight aria-hidden="true" size={19} /></Link>
             <a href="#how-it-works" className="site-text-link">How it works<ArrowDown aria-hidden="true" size={17} /></a>
           </div>
         </div>
