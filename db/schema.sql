@@ -107,6 +107,8 @@ CREATE TABLE IF NOT EXISTS access_requests (
 CREATE INDEX IF NOT EXISTS access_request_email_lookup ON access_requests (email, id DESC);
 CREATE INDEX IF NOT EXISTS access_request_source_window ON access_requests (source_hash, created_at);
 
+ALTER TABLE access_requests ADD COLUMN IF NOT EXISTS notification_retry_at timestamptz;
+
 CREATE TABLE IF NOT EXISTS builder_entries (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   handle text NOT NULL CHECK (handle ~ '^[a-z0-9_]{1,15}$'),
